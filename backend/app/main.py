@@ -17,6 +17,7 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.responses import RedirectResponse, StreamingResponse, JSONResponse, PlainTextResponse
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi import APIRouter
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -313,12 +314,21 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     request_id = getattr(request.state, "request_id", str(uuid.uuid4()))
+    safe_errors = []
+    for err in exc.errors():
+        item = dict(err)
+        if isinstance(item.get("ctx"), dict):
+            item["ctx"] = {
+                k: (str(v) if isinstance(v, BaseException) else v)
+                for k, v in item["ctx"].items()
+            }
+        safe_errors.append(item)
     return JSONResponse(
         status_code=422,
         content={
             "error": "ValidationError",
             "message": "Request validation failed",
-            "detail": exc.errors(),
+            "detail": jsonable_encoder(safe_errors),
             "status_code": 422,
             "request_id": request_id,
             "path": str(request.url.path),

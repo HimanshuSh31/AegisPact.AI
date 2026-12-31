@@ -691,21 +691,18 @@ export default function Dashboard() {
 
                   <div className="grid gap-4 sm:grid-cols-2 mb-5">
                     <div>
-                      <label className="block text-xs font-semibold text-slate-400 mb-2">1. Select Contract(s)</label>
+                      <span className="block text-xs font-semibold text-slate-400 mb-2">1. Select Contract(s)</span>
                       <div className="border border-slate-800 bg-slate-900/60 rounded-lg p-3 max-h-[120px] overflow-y-auto space-y-2">
                         {documents.length === 0 ? (
                           <p className="text-xs text-slate-500 italic">No contracts uploaded yet.</p>
                         ) : (
                           documents.map((d) => {
                             const ready = d.status === "COMPLETED";
+                            const cbId = `contract-select-${d.id}`;
                             return (
-                              <label
-                                key={d.id}
-                                className={`flex items-center gap-2 text-xs transition-colors ${
-                                  ready ? "text-slate-300 cursor-pointer hover:text-white" : "text-slate-500 cursor-not-allowed"
-                                }`}
-                              >
+                              <div key={d.id} className="flex items-center gap-2 text-xs">
                                 <input
+                                  id={cbId}
                                   type="checkbox"
                                   disabled={!ready}
                                   checked={ready && selectedDocIds.includes(d.id)}
@@ -719,15 +716,20 @@ export default function Dashboard() {
                                   }}
                                   className="rounded border-slate-800 bg-slate-950 text-indigo-600 focus:ring-indigo-500 disabled:opacity-40"
                                 />
-                                <span className="truncate">
+                                <label
+                                  htmlFor={cbId}
+                                  className={`truncate transition-colors ${
+                                    ready ? "text-slate-300 cursor-pointer hover:text-white" : "text-slate-500 cursor-not-allowed"
+                                  }`}
+                                >
                                   {d.name}
                                   {!ready && (
                                     <span className={`ml-1 text-[10px] ${d.status === "FAILED" ? "text-rose-400" : "text-amber-400"}`}>
                                       ({d.status === "FAILED" ? "failed" : "parsing..."})
                                     </span>
                                   )}
-                                </span>
-                              </label>
+                                </label>
+                              </div>
                             );
                           })
                         )}

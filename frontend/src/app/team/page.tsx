@@ -213,10 +213,7 @@ export default function TeamPage() {
               />
             </div>
 
-            <label
-              htmlFor="team-is-admin"
-              className="flex items-center gap-2.5 rounded-lg border border-slate-800 bg-slate-950/40 px-3.5 py-2.5 text-xs text-slate-300 cursor-pointer"
-            >
+            <div className="flex items-center gap-2.5 rounded-lg border border-slate-800 bg-slate-950/40 px-3.5 py-2.5 text-xs text-slate-300">
               <input
                 id="team-is-admin"
                 type="checkbox"
@@ -224,8 +221,10 @@ export default function TeamPage() {
                 onChange={(e) => setIsAdmin(e.target.checked)}
                 className="rounded border-slate-700 bg-slate-900 text-indigo-600 focus:ring-indigo-500"
               />
-              Grant Administrator Role (frameworks, documents &amp; user management)
-            </label>
+              <label htmlFor="team-is-admin" className="cursor-pointer select-none">
+                Grant Administrator Role (frameworks, documents &amp; user management)
+              </label>
+            </div>
 
             <button
               type="submit"
@@ -249,6 +248,18 @@ export default function TeamPage() {
             </div>
 
             <form onSubmit={handleChangePassword} className="space-y-3">
+              <label htmlFor="sec-username" className="sr-only">Account username</label>
+              <input
+                id="sec-username"
+                type="text"
+                name="username"
+                autoComplete="username"
+                value=""
+                readOnly
+                tabIndex={-1}
+                aria-hidden="true"
+                className="hidden"
+              />
               <div className="space-y-1">
                 <label htmlFor="sec-current-pw" className="text-xs font-semibold text-slate-400">Current Password</label>
                 <input

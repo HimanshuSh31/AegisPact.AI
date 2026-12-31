@@ -78,7 +78,7 @@ def run_live_demo():
             ]
         }
         res = client.post(f"{API_URL}/api/v1/frameworks", json=framework_payload, headers=headers)
-        if res.status_code == 200:
+        if res.status_code in (200, 201):
             framework = res.json()
             print(f"Framework created: ID {framework['id']}, Name: {framework['name']}")
         else:
@@ -156,9 +156,6 @@ def run_live_demo():
             print(f"Failed scraping metrics: {metrics_res.text}")
 
         print("\n--- LIVE DEMO COMPLETED SUCCESSFULLY ---")
-
-if __name__ == "__main__":
-    run_live_demo()
 
 
 if __name__ == "__main__":

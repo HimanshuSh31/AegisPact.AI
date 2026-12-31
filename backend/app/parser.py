@@ -1,5 +1,7 @@
 import os
 import logging
+import zipfile
+import xml.etree.ElementTree as ET
 from typing import Dict, Any, List, Tuple, Optional
 import pdfplumber
 
@@ -80,6 +82,83 @@ class ContractParser:
             }]
         }
 
+    def parse_docx(self, file_path: str) -> Dict[str, Any]:
+        """
+        Parses a DOCX file (OOXML word/document.xml) into structural paragraphs and markdown tables.
+        """
+        if not os.path.exists(file_path):
+            raise FileNotFoundError(f"File not found: {file_path}")
+
+        ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+        paragraphs: List[str] = []
+        layout_elements: List[Dict[str, Any]] = []
+        extracted_tables: List[Dict[str, Any]] = []
+
+        with zipfile.ZipFile(file_path, "r") as zf:
+            if "word/document.xml" not in zf.namelist():
+                raise ValueError(f"Invalid DOCX archive (missing word/document.xml): {file_path}")
+            xml_bytes = zf.read("word/document.xml")
+
+        root = ET.fromstring(xml_bytes)
+        body = root.find("w:body", ns)
+        if body is None:
+            body = root
+
+        elem_idx = 0
+        table_idx = 0
+        for child in body:
+            tag = child.tag.split("}")[-1]
+            if tag == "p":
+                texts = [t.text for t in child.findall(".//w:t", ns) if t.text]
+                p_text = "".join(texts).strip()
+                if p_text:
+                    paragraphs.append(p_text)
+                    p_style = child.find("./w:pPr/w:pStyle", ns)
+                    style_val = p_style.attrib.get(f"{{{ns['w']}}}val", "") if p_style is not None else ""
+                    block_type = "heading" if ("Heading" in style_val or (len(p_text) < 100 and p_text.isupper())) else "paragraph"
+                    layout_elements.append({
+                        "element_index": elem_idx,
+                        "type": block_type,
+                        "text": p_text,
+                        "bbox": [0.0, 0.0, 0.0, 0.0],
+                    })
+                    elem_idx += 1
+            elif tag == "tbl":
+                raw_rows: List[List[str]] = []
+                for tr in child.findall("./w:tr", ns):
+                    row_cells: List[str] = []
+                    for tc in tr.findall("./w:tc", ns):
+                        cell_paras = []
+                        for p in tc.findall("./w:p", ns):
+                            cell_texts = [t.text for t in p.findall(".//w:t", ns) if t.text]
+                            if cell_texts:
+                                cell_paras.append("".join(cell_texts).strip())
+                        row_cells.append(" ".join(cell_paras))
+                    if row_cells:
+                        raw_rows.append(row_cells)
+                if raw_rows:
+                    md_table = self._convert_table_to_markdown(raw_rows)
+                    extracted_tables.append({
+                        "table_index": table_idx,
+                        "bbox": [0.0, 0.0, 0.0, 0.0],
+                        "markdown": md_table,
+                        "raw": raw_rows,
+                    })
+                    table_idx += 1
+
+        full_text = "\n\n".join(paragraphs)
+        return {
+            "file_name": os.path.basename(file_path),
+            "pages": [{
+                "page_number": 1,
+                "width": 612.0,
+                "height": 792.0,
+                "text": full_text,
+                "tables": extracted_tables,
+                "layout_elements": layout_elements,
+            }],
+        }
+
     def parse_document(self, file_path: str) -> Dict[str, Any]:
         """
         Dispatches parsing based on file extension.
@@ -87,6 +166,8 @@ class ContractParser:
         ext = os.path.splitext(file_path)[1].lower()
         if ext == ".txt":
             return self.parse_txt(file_path)
+        elif ext == ".docx":
+            return self.parse_docx(file_path)
         else:
             return self.parse_pdf(file_path)
 

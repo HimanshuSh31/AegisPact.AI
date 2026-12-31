@@ -151,5 +151,16 @@ async def test_ocr_and_chat():
     print("\nALL OCR & CHAT INTEGRATION TESTS COMPLETED SUCCESSFULLY!")
 
 
+def test_ocr_and_chat_sync():
+    try:
+        asyncio.run(test_ocr_and_chat())
+    finally:
+        if os.path.exists(DB_FILE):
+            try:
+                os.remove(DB_FILE)
+            except OSError:
+                pass
+
+
 if __name__ == "__main__":
-    asyncio.run(test_ocr_and_chat())
+    test_ocr_and_chat_sync()

@@ -27,14 +27,19 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
-      - name: Run integration tests
+      - name: Run unit, security, and integration tests
         working-directory: backend
         env:
           DATABASE_URL: sqlite+aiosqlite:///./test_contract_auditor.db
           CELERY_ALWAYS_EAGER: "True"
           JWT_SECRET: ci_test_secret_key_12345
         run: |
-          python tests/test_integration.py
+          pytest tests/test_security_and_unit.py -v
+          pytest tests/test_integration.py -v
+          pytest tests/test_advanced_features.py -v
+          pytest tests/test_ocr_chat.py -v
+          pytest tests/test_polish.py -v
+          pytest tests/test_scheduler_exports.py -v
 
   frontend-lint:
     name: Frontend Type Check & Lint
@@ -63,4 +68,4 @@ jobs:
         working-directory: frontend
         env:
           ESLINT_NO_DEV_WARNINGS: "1"
-        run: npm run lint
+        run: npm run lint -- --max-warnings 0

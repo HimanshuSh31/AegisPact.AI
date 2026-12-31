@@ -31,6 +31,8 @@ export default function ContractChatPage() {
   const [sending, setSending] = useState<boolean>(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const selectedDocIdRef = useRef<string>("");
+  selectedDocIdRef.current = selectedDocId;
 
   useEffect(() => {
     if (!authLoading && !isAuthenticated) router.push("/login");
@@ -40,7 +42,7 @@ export default function ContractChatPage() {
     const fetchDocs = async () => {
       if (!isAuthenticated) return;
       try {
-        const list = await documentsApi.list();
+        const list = await documentsApi.listAll();
         const completed = list.filter((d) => d.status === "COMPLETED");
         setDocuments(completed);
         if (completed.length > 0) {
@@ -67,20 +69,20 @@ export default function ContractChatPage() {
     }
     if (!input.trim()) return;
 
+    const targetDocId = selectedDocId;
     const userMessage: Message = { role: "user", content: input };
+    const historyPayload = messages.map((m) => ({
+      role: m.role,
+      content: m.content
+    }));
     setMessages((prev) => [...prev, userMessage]);
     setInput("");
     setSending(true);
 
     try {
-      // Map message history (strip citations for the API payload)
-      const historyPayload = messages.map((m) => ({
-        role: m.role,
-        content: m.content
-      }));
+      const res = await documentsApi.chat(Number(targetDocId), userMessage.content, historyPayload);
+      if (selectedDocIdRef.current !== targetDocId) return;
 
-      const res = await documentsApi.chat(Number(selectedDocId), userMessage.content, historyPayload);
-      
       const assistantMessage: Message = {
         role: "assistant",
         content: res.answer,
@@ -139,11 +141,12 @@ export default function ContractChatPage() {
               <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Select Document:</span>
               <select
                 value={selectedDocId}
+                disabled={sending}
                 onChange={(e) => {
                   setSelectedDocId(e.target.value);
                   setMessages([]); // Clear chat history on document switch
                 }}
-                className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs font-semibold text-slate-200 focus:border-indigo-500 focus:outline-none"
+                className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs font-semibold text-slate-200 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
               >
                 <option value="">— Select Contract —</option>
                 {documents.map((d) => (

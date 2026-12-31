@@ -47,6 +47,7 @@ async def test_scheduler_and_exports():
         fw = ComplianceFramework(
             name="SLA Policy",
             description="Lease agreement SLA guidelines",
+            organization_id=org.id,
             rules=[{"rule_id": "SLA_01", "title": "Availability SLA", "description": "Verifies uptime commitments."}]
         )
         db.add(fw)
@@ -189,5 +190,16 @@ async def test_scheduler_and_exports():
     print("\nALL POLICY BUILDER, COMPARISONS, EXPORTS, AND CRON SCHEDULER TESTS COMPLETED SUCCESSFULLY!")
 
 
+def test_scheduler_and_exports_sync():
+    try:
+        asyncio.run(test_scheduler_and_exports())
+    finally:
+        if os.path.exists(DB_FILE):
+            try:
+                os.remove(DB_FILE)
+            except OSError:
+                pass
+
+
 if __name__ == "__main__":
-    asyncio.run(test_scheduler_and_exports())
+    test_scheduler_and_exports_sync()

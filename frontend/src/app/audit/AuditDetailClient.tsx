@@ -8,14 +8,14 @@ import {
   MinusCircle, BarChart3, FileText, Clock, Loader2,
   Activity, BookOpen, ChevronDown, ChevronUp
 } from "lucide-react";
-import { auditsApi, documentsApi, frameworksApi, TokenStore, type AuditJob, type AuditFinding, type Document, type Framework } from "@/lib/api";
+import { auditsApi, documentsApi, frameworksApi, parseUtcDate, type AuditJob, type AuditFinding, type Document, type Framework } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { AuditHeaderSkeleton, FindingCardSkeleton } from "@/lib/skeletons";
 import { useToast } from "@/lib/toast";
 
 // ─── Verdict config ───────────────────────────────────────
 
-const VERDICT = {
+const VERDICT: Record<string, { label: string; icon: React.ReactNode; pill: string; bar: string; text: string }> = {
   COMPLIANT: {
     label: "Compliant",
     icon: <CheckCircle2 className="h-4 w-4" />,
@@ -29,6 +29,13 @@ const VERDICT = {
     pill: "bg-rose-950/50 text-rose-400 border-rose-900/40",
     bar:  "bg-rose-500",
     text: "text-rose-400",
+  },
+  WARNING: {
+    label: "Warning",
+    icon: <AlertTriangle className="h-4 w-4" />,
+    pill: "bg-amber-950/50 text-amber-400 border-amber-900/40",
+    bar:  "bg-amber-500",
+    text: "text-amber-400",
   },
   NEEDS_REVIEW: {
     label: "Needs Review",
@@ -178,7 +185,9 @@ export default function AuditDetailClient() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
   const { error: toastError, success: toastSuccess } = useToast();
 
-  const jobId = Number(searchParams.get("id"));
+  const rawId = searchParams.get("id");
+  const jobId = rawId ? Number(rawId) : NaN;
+  const isValidJobId = Number.isInteger(jobId) && jobId > 0;
 
   const [job, setJob]           = useState<AuditJob | null>(null);
   const [findings, setFindings] = useState<AuditFinding[]>([]);
@@ -186,7 +195,7 @@ export default function AuditDetailClient() {
   const [framework, setFramework] = useState<Framework | null>(null);
   const [loading, setLoading]   = useState(true);
 
-  const [filter, setFilter] = useState<"ALL" | "COMPLIANT" | "NON_COMPLIANT" | "NEEDS_REVIEW">("ALL");
+  const [filter, setFilter] = useState<"ALL" | "COMPLIANT" | "NON_COMPLIANT" | "WARNING" | "NOT_APPLICABLE">("ALL");
 
   // Override State
   const [activeOverrideFinding, setActiveOverrideFinding] = useState<AuditFinding | null>(null);
@@ -201,6 +210,10 @@ export default function AuditDetailClient() {
 
   const load = useCallback(async () => {
     if (!isAuthenticated) return;
+    if (!isValidJobId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const [j, f] = await Promise.all([
@@ -212,7 +225,7 @@ export default function AuditDetailClient() {
 
       const [doc, fw] = await Promise.all([
         documentsApi.get(j.document_id).catch(() => null),
-        frameworksApi.list().then(list => list.find(x => x.id === j.framework_id) ?? null),
+        frameworksApi.listAll().then(list => list.find(x => x.id === j.framework_id) ?? null),
       ]);
       setDocument(doc);
       setFramework(fw ?? null);
@@ -221,28 +234,14 @@ export default function AuditDetailClient() {
     } finally {
       setLoading(false);
     }
-  }, [jobId, isAuthenticated, toastError]);
+  }, [jobId, isValidJobId, isAuthenticated, toastError]);
 
   useEffect(() => { load(); }, [load]);
 
   const handleDownloadPDF = async () => {
     setDownloadingPDF(true);
     try {
-      const token = TokenStore.get();
-      const res = await fetch(`http://localhost:8000/api/v1/audits/${jobId}/pdf`, {
-        headers: {
-          Authorization: token ? `Bearer ${token}` : ""
-        }
-      });
-      if (!res.ok) throw new Error("Failed to download PDF report.");
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = window.document.createElement("a");
-      a.href = url;
-      a.download = `aegispact-scorecard-${jobId}.pdf`;
-      window.document.body.appendChild(a);
-      a.click();
-      a.remove();
+      await auditsApi.downloadPdf(jobId);
       toastSuccess("Report Downloaded", "PDF compliance scorecard report downloaded successfully.");
     } catch (e: any) {
       toastError("Download Failed", e?.message || "Check server connectivity.");
@@ -281,7 +280,7 @@ export default function AuditDetailClient() {
   const counts = {
     COMPLIANT:      findings.filter(f => f.verdict === "COMPLIANT").length,
     NON_COMPLIANT:  findings.filter(f => f.verdict === "NON_COMPLIANT").length,
-    NEEDS_REVIEW:   findings.filter(f => f.verdict === "NEEDS_REVIEW").length,
+    WARNING:        findings.filter(f => f.verdict === "WARNING").length,
     NOT_APPLICABLE: findings.filter(f => f.verdict === "NOT_APPLICABLE").length,
   };
 
@@ -308,7 +307,7 @@ export default function AuditDetailClient() {
             <Shield className="h-4 w-4 text-indigo-400" />
           </div>
           <span className="text-sm font-semibold text-slate-200">
-            Audit Job #{jobId}
+            {isValidJobId ? `Audit Job #${jobId}` : "Audit Scorecard"}
           </span>
           {job && (
             <span className={`ml-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
@@ -336,12 +335,20 @@ export default function AuditDetailClient() {
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
         {loading ? (
           <AuditHeaderSkeleton />
+        ) : !isValidJobId ? (
+          <div className="text-center py-16 rounded-xl border border-slate-900 bg-slate-900/20 space-y-3">
+            <AlertTriangle className="h-10 w-10 text-amber-400 mx-auto" />
+            <p className="text-sm font-semibold text-slate-200">Invalid or missing audit job ID</p>
+            <Link href="/" className="inline-block text-xs font-semibold text-indigo-400 hover:text-indigo-300">
+              Return to Dashboard
+            </Link>
+          </div>
         ) : job ? (
           <div className="rounded-xl border border-slate-900 bg-slate-900/20 p-6">
             <div className="flex flex-col sm:flex-row sm:items-start gap-6">
-              {job.compliance_score != null && (
+              {job.status === "COMPLETED" && job.score != null && (
                 <div className="shrink-0">
-                  <ScoreRing score={job.compliance_score} />
+                  <ScoreRing score={job.score} />
                 </div>
               )}
 
@@ -360,7 +367,7 @@ export default function AuditDetailClient() {
                   {[
                     { label: "Compliant",     val: counts.COMPLIANT,      color: "text-emerald-400" },
                     { label: "Non-Compliant", val: counts.NON_COMPLIANT,  color: "text-rose-400" },
-                    { label: "Needs Review",  val: counts.NEEDS_REVIEW,   color: "text-amber-400" },
+                    { label: "Warning",       val: counts.WARNING,        color: "text-amber-400" },
                     { label: "N/A",           val: counts.NOT_APPLICABLE, color: "text-slate-400" },
                   ].map(({ label, val, color }) => (
                     <div key={label} className="rounded-lg border border-slate-900 bg-slate-950/40 px-3 py-2.5 text-center">
@@ -371,14 +378,14 @@ export default function AuditDetailClient() {
                 </div>
               </div>
 
-              {job.ragas_faithfulness != null && (
+              {job.eval_result && (
                 <div className="shrink-0 w-full sm:w-52 space-y-3 p-4 rounded-lg border border-slate-900 bg-slate-950/20">
                   <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
                     <BarChart3 className="h-3 w-3" /> Ragas Quality
                   </p>
-                  <RagasBar label="Faithfulness"     value={job.ragas_faithfulness ?? 0} />
-                  <RagasBar label="Answer Relevance" value={job.ragas_relevance ?? 0} />
-                  <RagasBar label="Context Recall"   value={job.ragas_recall ?? 0} />
+                  <RagasBar label="Faithfulness"     value={job.eval_result.faithfulness ?? 0} />
+                  <RagasBar label="Answer Relevance" value={job.eval_result.answer_relevance ?? 0} />
+                  <RagasBar label="Context Recall"   value={job.eval_result.context_recall ?? 0} />
                 </div>
               )}
             </div>
@@ -387,7 +394,7 @@ export default function AuditDetailClient() {
 
         <div className="flex items-center gap-2 flex-wrap">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mr-2">Filter:</p>
-          {(["ALL", "NON_COMPLIANT", "NEEDS_REVIEW", "COMPLIANT"] as const).map((f) => (
+          {(["ALL", "NON_COMPLIANT", "WARNING", "COMPLIANT", "NOT_APPLICABLE"] as const).map((f) => (
             <button
               key={f}
               onClick={() => setFilter(f)}
@@ -397,7 +404,7 @@ export default function AuditDetailClient() {
                   : "border-slate-800 text-slate-400 hover:border-slate-700 hover:text-white"
               }`}
             >
-              {f === "ALL" ? `All (${findings.length})` : f.replace("_", " ")}
+              {f === "ALL" ? `All (${findings.length})` : f === "NOT_APPLICABLE" ? "N/A" : f.replace("_", " ")}
               {f !== "ALL" && ` (${counts[f] ?? 0})`}
             </button>
           ))}
@@ -417,9 +424,10 @@ export default function AuditDetailClient() {
             </div>
           ) : (
             filtered.map((f) => (
-              <FindingCard key={f.id} finding={f} onOverride={(f) => {
-                setActiveOverrideFinding(f);
-                setOverrideVerdict(f.verdict);
+              <FindingCard key={f.id} finding={f} onOverride={(item) => {
+                setActiveOverrideFinding(item);
+                setOverrideVerdict(item.verdict);
+                setOverrideExplanation("");
               }} />
             ))
           )}
@@ -441,7 +449,7 @@ export default function AuditDetailClient() {
             </div>
             <div className="flex items-center gap-1.5 text-xs text-slate-500 shrink-0">
               <Clock className="h-3.5 w-3.5" />
-              {new Date(job?.created_at ?? "").toLocaleDateString()}
+              {job?.completed_at || job?.started_at ? parseUtcDate(job.completed_at || job.started_at).toLocaleDateString() : "—"}
             </div>
           </div>
         )}
@@ -468,7 +476,7 @@ export default function AuditDetailClient() {
                 >
                   <option value="COMPLIANT">Compliant</option>
                   <option value="NON_COMPLIANT">Non-Compliant</option>
-                  <option value="NEEDS_REVIEW">Needs Review</option>
+                  <option value="WARNING">Warning</option>
                   <option value="NOT_APPLICABLE">Not Applicable</option>
                 </select>
               </div>

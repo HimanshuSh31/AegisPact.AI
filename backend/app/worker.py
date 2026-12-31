@@ -1,18 +1,18 @@
 import os
+import html
 import asyncio
-import nest_asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import logging
 import socket
 from urllib.parse import urlparse
 from celery import Celery
-
-nest_asyncio.apply()
+from celery.signals import worker_ready
 from sqlmodel import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.database import async_session_maker
+from app.database import async_session_maker, init_db
 from app.models import Document, AuditJob, ComplianceFramework, AuditFinding, JobStatus, FindingStatus, Severity
 from app.parser import ContractParser
 from app.rag_engine import SemanticChunker, DenseRetriever, HybridSearchEngine, LLMAuditor
@@ -47,22 +47,39 @@ celery_app.conf.update(
     enable_utc=True,
 )
 
-# Fallback to Eager Mode (synchronous) if Redis is offline
-if not check_redis_online(settings.REDIS_URL):
-    logger.warning("Redis is offline. Enabling Celery Eager Mode for inline task execution.")
+# Enable Eager Mode if explicitly configured or Redis is offline
+if settings.CELERY_ALWAYS_EAGER or not check_redis_online(settings.REDIS_URL):
+    logger.warning("Celery Eager Mode enabled (CELERY_ALWAYS_EAGER=True or Redis offline).")
     celery_app.conf.update(
         task_always_eager=True,
         task_eager_propagates=True
     )
 
-# Helper to run async code synchronously inside Celery tasks
+# Persistent worker event loop for synchronous Celery worker processes
+# (keeps asyncpg connection pools bound to one consistent loop across tasks)
+_worker_loop: asyncio.AbstractEventLoop | None = None
+
+
 def run_async(coro):
+    global _worker_loop
     try:
-        loop = asyncio.get_event_loop()
+        asyncio.get_running_loop()
     except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-    return loop.run_until_complete(coro)
+        if _worker_loop is None or _worker_loop.is_closed():
+            _worker_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(_worker_loop)
+        return _worker_loop.run_until_complete(coro)
+    # Current thread already has a running event loop; run in isolated thread
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
+@worker_ready.connect
+def _on_worker_ready(**kwargs):
+    try:
+        run_async(init_db())
+    except Exception as exc:
+        logger.warning(f"Worker DB initialization skipped/failed: {exc}")
 
 # ---------------------------------------------------------
 # Celery Tasks
@@ -123,8 +140,14 @@ async def async_process_document(document_id: int):
 
         except Exception as e:
             logger.error(f"Worker parser failure for document {document_id}: {str(e)}", exc_info=True)
-            document.status = JobStatus.FAILED
-            await session.commit()
+            try:
+                await session.rollback()
+                doc_reload = await session.get(Document, document_id)
+                if doc_reload:
+                    doc_reload.status = JobStatus.FAILED
+                    await session.commit()
+            except Exception as db_exc:
+                logger.error(f"Failed to record parser failure in DB: {str(db_exc)}")
             return False
 
 
@@ -174,7 +197,7 @@ async def async_run_audit_job(audit_job_id: int):
 
             findings = []
             rules = framework.rules
-            total_rules = len(rules)
+            total_applicable = 0
             compliant_count = 0
 
             for rule in rules:
@@ -186,16 +209,19 @@ async def async_run_audit_job(audit_job_id: int):
                 
                 # Run LLM Audit with constrained JSON
                 audit_output = await auditor.audit_rule(rule, context)
+                status_enum = FindingStatus(audit_output.status)
                 
-                # Register compliance count
-                if audit_output.status == FindingStatus.COMPLIANT:
-                    compliant_count += 1
+                # Exclude NOT_APPLICABLE from score denominator (matching override_finding)
+                if status_enum != FindingStatus.NOT_APPLICABLE:
+                    total_applicable += 1
+                    if status_enum == FindingStatus.COMPLIANT:
+                        compliant_count += 1
                 
                 # Create finding
                 finding = AuditFinding(
                     audit_job_id=job.id,
                     rule_id=rule_id,
-                    status=FindingStatus(audit_output.status),
+                    status=status_enum,
                     clause_text=audit_output.clause_text,
                     page_number=audit_output.page_number,
                     explanation=audit_output.explanation,
@@ -210,7 +236,7 @@ async def async_run_audit_job(audit_job_id: int):
                 answers.append(audit_output.explanation)
 
             # Compute compliance score percentage
-            compliance_score = (compliant_count / total_rules * 100.0) if total_rules > 0 else 100.0
+            compliance_score = (compliant_count / total_applicable * 100.0) if total_applicable > 0 else 100.0
             job.score = round(compliance_score, 2)
 
             # Stage C: Evaluation (Ragas + Structured Logs)
@@ -236,11 +262,14 @@ async def async_run_audit_job(audit_job_id: int):
         except Exception as e:
             logger.error(f"Worker audit job failure for job {audit_job_id}: {str(e)}", exc_info=True)
             try:
-                job.status = JobStatus.FAILED
-                job.completed_at = datetime.utcnow()
-                await session.commit()
-                # Send failure notification
-                await notify_audit_completion(job.id, session, failed=True, error_msg=str(e))
+                await session.rollback()
+                job_reload = await session.get(AuditJob, audit_job_id)
+                if job_reload:
+                    job_reload.status = JobStatus.FAILED
+                    job_reload.completed_at = datetime.utcnow()
+                    await session.commit()
+                    # Send failure notification
+                    await notify_audit_completion(job_reload.id, session, failed=True, error_msg=str(e))
             except Exception as db_exc:
                 logger.error(f"Failed to record audit job failure in DB: {str(db_exc)}")
             return False
@@ -279,7 +308,7 @@ async def notify_audit_completion(job_id: int, session: AsyncSession, failed: bo
         
         # 1. Slack Webhook Dispatch
         if settings.SLACK_WEBHOOK_URL:
-            color = "#ef4444" if failed else ("#10b981" if job.score >= 80 else "#f59e0b")
+            color = "#ef4444" if failed else ("#10b981" if (job.score or 0.0) >= 80 else "#f59e0b")
             slack_payload = {
                 "attachments": [
                     {
@@ -320,6 +349,11 @@ async def notify_audit_completion(job_id: int, session: AsyncSession, failed: bo
             msg["From"] = settings.SMTP_FROM
             msg["To"] = user_email
             
+            safe_user = html.escape(user_name)
+            safe_doc = html.escape(doc_name)
+            safe_fw = html.escape(fw_name)
+            safe_error = html.escape(error_msg or "")
+
             html_content = f"""
             <html>
             <body style="font-family: Arial, sans-serif; background-color: #f8fafc; color: #1e293b; padding: 20px;">
@@ -328,7 +362,7 @@ async def notify_audit_completion(job_id: int, session: AsyncSession, failed: bo
                         <h2 style="color: #6366f1; margin: 0;">🛡️ AegisPact.AI Scorecard</h2>
                         <span style="font-size: 12px; color: #64748b;">Automated Compliance Audit Report</span>
                     </div>
-                    <p>Dear {user_name},</p>
+                    <p>Dear {safe_user},</p>
                     <p>Your contract compliance audit job has finished with status <strong>{status_text}</strong>.</p>
                     
                     <table style="width: 100%; border-collapse: collapse; margin: 20px 0;">
@@ -338,11 +372,11 @@ async def notify_audit_completion(job_id: int, session: AsyncSession, failed: bo
                         </tr>
                         <tr>
                             <td style="padding: 10px; font-weight: bold; border: 1px solid #cbd5e1;">Document Name</td>
-                            <td style="padding: 10px; border: 1px solid #cbd5e1;">{doc_name}</td>
+                            <td style="padding: 10px; border: 1px solid #cbd5e1;">{safe_doc}</td>
                         </tr>
                         <tr style="background: #f1f5f9;">
                             <td style="padding: 10px; font-weight: bold; border: 1px solid #cbd5e1;">Policy Framework</td>
-                            <td style="padding: 10px; border: 1px solid #cbd5e1;">{fw_name}</td>
+                            <td style="padding: 10px; border: 1px solid #cbd5e1;">{safe_fw}</td>
                         </tr>
                         <tr>
                             <td style="padding: 10px; font-weight: bold; border: 1px solid #cbd5e1; color: #6366f1; font-size: 16px;">Compliance Score</td>
@@ -355,7 +389,7 @@ async def notify_audit_completion(job_id: int, session: AsyncSession, failed: bo
                 html_content += f"""
                     <div style="background: #fff1f2; border: 1px solid #ffe4e6; border-radius: 6px; padding: 15px; margin-top: 15px; color: #e11d48;">
                         <strong>Audit Failure Error:</strong><br/>
-                        <code style="font-size: 13px;">{error_msg}</code>
+                        <code style="font-size: 13px;">{safe_error}</code>
                     </div>
                 """
             elif job.eval_result:
@@ -384,8 +418,14 @@ async def notify_audit_completion(job_id: int, session: AsyncSession, failed: bo
             
             def send_mail_sync():
                 with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10.0) as server:
+                    server.ehlo()
+                    if settings.SMTP_PORT != 25:
+                        try:
+                            server.starttls()
+                            server.ehlo()
+                        except smtplib.SMTPNotSupportedError:
+                            pass
                     if settings.SMTP_USER and settings.SMTP_PASSWORD:
-                        server.starttls()
                         server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
                     server.sendmail(settings.SMTP_FROM, user_email, msg.as_string())
             

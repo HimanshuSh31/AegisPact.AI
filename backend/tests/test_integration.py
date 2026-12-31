@@ -262,5 +262,10 @@ async def run_integration_test():
 
             logger.info("INTEGRATION TEST COMPLETED SUCCESSFULLY WITH 100% ASSERTION PASS RATE.")
 
-if __name__ == "__main__":
+
+def test_integration_flow():
     asyncio.run(run_integration_test())
+
+
+if __name__ == "__main__":
+    test_integration_flow()

@@ -32,7 +32,7 @@ export function useAuth(): UseAuth {
   });
   const [error, setError] = useState<string | null>(null);
 
-  // Restore session from localStorage on mount
+  // Restore session from localStorage on mount & listen for token clears
   useEffect(() => {
     const token = TokenStore.get();
     if (token) {
@@ -45,6 +45,10 @@ export function useAuth(): UseAuth {
     } else {
       setState((s) => ({ ...s, isLoading: false }));
     }
+
+    return TokenStore.onCleared(() => {
+      setState({ user: null, token: null, isLoading: false, isAuthenticated: false });
+    });
   }, []);
 
   const login = useCallback(async (email: string, password: string) => {

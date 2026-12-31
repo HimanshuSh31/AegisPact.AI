@@ -221,5 +221,16 @@ async def test_advanced_features():
     print("\nALL ADVANCED SUITE INTEGRATION TESTS COMPLETED SUCCESSFULLY!")
 
 
+def test_advanced_features_sync():
+    try:
+        asyncio.run(test_advanced_features())
+    finally:
+        if os.path.exists(DB_FILE):
+            try:
+                os.remove(DB_FILE)
+            except OSError:
+                pass
+
+
 if __name__ == "__main__":
-    asyncio.run(test_advanced_features())
+    test_advanced_features_sync()

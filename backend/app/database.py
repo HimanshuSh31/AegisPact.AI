@@ -35,30 +35,43 @@ async def init_db() -> None:
         from app import models  # noqa
         await conn.run_sync(SQLModel.metadata.create_all)
         
-        # Self-healing migration for human overrides
+        # Self-healing migration for legacy schemas (dialect-aware for SQLite & PostgreSQL)
         def upgrade_schema(sync_conn):
             from sqlalchemy import inspect, text
             inspector = inspect(sync_conn)
-            
+            is_pg = sync_conn.dialect.name == "postgresql"
+            bool_false = "FALSE" if is_pg else "0"
+            ts_type = "TIMESTAMP" if is_pg else "DATETIME"
+            pk_type = "SERIAL PRIMARY KEY" if is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+
+            table_names = set(inspector.get_table_names())
+
             # Check audit_finding human override fields
-            columns = [col["name"] for col in inspector.get_columns("audit_finding")]
-            if "is_overridden" not in columns:
-                sync_conn.execute(text("ALTER TABLE audit_finding ADD COLUMN is_overridden BOOLEAN DEFAULT 0"))
-                sync_conn.execute(text("ALTER TABLE audit_finding ADD COLUMN overridden_status VARCHAR(50)"))
-                sync_conn.execute(text("ALTER TABLE audit_finding ADD COLUMN overridden_explanation TEXT"))
-                sync_conn.execute(text("ALTER TABLE audit_finding ADD COLUMN overridden_by_id INTEGER"))
-                sync_conn.execute(text("ALTER TABLE audit_finding ADD COLUMN overridden_at DATETIME"))
+            if "audit_finding" in table_names:
+                columns = [col["name"] for col in inspector.get_columns("audit_finding")]
+                if "is_overridden" not in columns:
+                    sync_conn.execute(text(f"ALTER TABLE audit_finding ADD COLUMN is_overridden BOOLEAN DEFAULT {bool_false}"))
+                    sync_conn.execute(text("ALTER TABLE audit_finding ADD COLUMN overridden_status VARCHAR(50)"))
+                    sync_conn.execute(text("ALTER TABLE audit_finding ADD COLUMN overridden_explanation TEXT"))
+                    sync_conn.execute(text("ALTER TABLE audit_finding ADD COLUMN overridden_by_id INTEGER"))
+                    sync_conn.execute(text(f"ALTER TABLE audit_finding ADD COLUMN overridden_at {ts_type}"))
+
+            # Check compliance_framework tenant field
+            if "compliance_framework" in table_names:
+                fw_columns = [col["name"] for col in inspector.get_columns("compliance_framework")]
+                if "organization_id" not in fw_columns:
+                    sync_conn.execute(text("ALTER TABLE compliance_framework ADD COLUMN organization_id INTEGER"))
 
             # Check audit_schedule table
-            if "audit_schedule" not in inspector.get_table_names():
-                sync_conn.execute(text("""
+            if "audit_schedule" not in table_names:
+                sync_conn.execute(text(f"""
                     CREATE TABLE audit_schedule (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        id {pk_type},
                         document_id INTEGER NOT NULL,
                         framework_id INTEGER NOT NULL,
                         cron_expression VARCHAR(100) DEFAULT '0 0 * * *',
-                        next_run_at DATETIME,
-                        created_at DATETIME
+                        next_run_at {ts_type},
+                        created_at {ts_type}
                     )
                 """))
                 

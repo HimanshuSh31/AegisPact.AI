@@ -6,6 +6,15 @@
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
 
+/**
+ * Parse backend naive UTC timestamps safely as UTC before formatting in local time.
+ */
+export function parseUtcDate(iso: string): Date {
+  if (!iso) return new Date(NaN);
+  const hasTimezone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(iso);
+  return new Date(hasTimezone ? iso : `${iso}Z`);
+}
+
 // ─── Types ───────────────────────────────────────────────
 
 export interface APIError {
@@ -54,11 +63,15 @@ export interface AuditJob {
   document_id: number;
   framework_id: number;
   status: "PENDING" | "PROCESSING" | "COMPLETED" | "FAILED";
-  compliance_score: number | null;
-  ragas_faithfulness: number | null;
-  ragas_relevance: number | null;
-  ragas_recall: number | null;
-  created_at: string;
+  score: number | null;
+  started_at: string;
+  completed_at: string | null;
+  run_by_id?: number;
+  eval_result?: {
+    faithfulness?: number;
+    answer_relevance?: number;
+    context_recall?: number;
+  } | null;
 }
 
 export interface AuditFinding {
@@ -66,10 +79,11 @@ export interface AuditFinding {
   audit_job_id: number;
   rule_id: string;
   rule_title: string;
-  verdict: "COMPLIANT" | "NON_COMPLIANT" | "NEEDS_REVIEW" | "NOT_APPLICABLE";
+  verdict: "COMPLIANT" | "NON_COMPLIANT" | "WARNING" | "NOT_APPLICABLE";
   explanation: string;
   clause_text: string | null;
   page_number: number | null;
+  severity?: string;
   is_overridden?: boolean;
   overridden_status?: string | null;
   overridden_explanation?: string | null;
@@ -82,6 +96,9 @@ export interface TokenResponse {
 
 // ─── Auth Token Helpers ───────────────────────────────────
 
+type AuthClearedListener = () => void;
+const authClearedListeners = new Set<AuthClearedListener>();
+
 export const TokenStore = {
   get: (): string | null => {
     if (typeof window === "undefined") return null;
@@ -92,12 +109,46 @@ export const TokenStore = {
   },
   clear: () => {
     if (typeof window !== "undefined") localStorage.removeItem("aegispact_token");
+    authClearedListeners.forEach((cb) => cb());
+  },
+  onCleared: (cb: AuthClearedListener): (() => void) => {
+    authClearedListeners.add(cb);
+    return () => {
+      authClearedListeners.delete(cb);
+    };
   },
 };
 
 // ─── Core Fetch Wrapper ───────────────────────────────────
 
-let isRefreshing = false;
+let refreshPromise: Promise<string | null> | null = null;
+
+async function getRefreshedAccessToken(): Promise<string | null> {
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      try {
+        const refreshRes = await fetch(`${API_BASE}/auth/refresh`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+        });
+        if (refreshRes.ok) {
+          const data = await refreshRes.json();
+          TokenStore.set(data.access_token);
+          return data.access_token as string;
+        }
+        TokenStore.clear();
+        return null;
+      } catch {
+        TokenStore.clear();
+        return null;
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+  }
+  return refreshPromise;
+}
 
 async function apiFetch<T>(
   path: string,
@@ -124,29 +175,14 @@ async function apiFetch<T>(
 
   let res = await fetch(`${API_BASE}${path}`, requestOptions);
 
-  if (res.status === 401 && path !== "/auth/refresh" && !isRefreshing) {
-    isRefreshing = true;
-    try {
-      const refreshRes = await fetch(`${API_BASE}/auth/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
+  if (res.status === 401 && path !== "/auth/refresh") {
+    const newToken = await getRefreshedAccessToken();
+    if (newToken) {
+      headers["Authorization"] = `Bearer ${newToken}`;
+      res = await fetch(`${API_BASE}${path}`, {
+        ...requestOptions,
+        headers,
       });
-      if (refreshRes.ok) {
-        const data = await refreshRes.json();
-        TokenStore.set(data.access_token);
-        headers["Authorization"] = `Bearer ${data.access_token}`;
-        res = await fetch(`${API_BASE}${path}`, {
-          ...requestOptions,
-          headers,
-        });
-      } else {
-        TokenStore.clear();
-      }
-    } catch {
-      TokenStore.clear();
-    } finally {
-      isRefreshing = false;
     }
   }
 
@@ -168,6 +204,58 @@ async function apiFetch<T>(
 
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
+}
+
+async function apiDownload(path: string, filename: string): Promise<void> {
+  const token = TokenStore.get();
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+
+  let res = await fetch(`${API_BASE}${path}`, {
+    method: "GET",
+    headers,
+    credentials: "include",
+  });
+
+  if (res.status === 401) {
+    const newToken = await getRefreshedAccessToken();
+    if (newToken) {
+      headers["Authorization"] = `Bearer ${newToken}`;
+      res = await fetch(`${API_BASE}${path}`, {
+        method: "GET",
+        headers,
+        credentials: "include",
+      });
+    }
+  }
+
+  if (!res.ok) {
+    let errorBody: APIError;
+    try {
+      errorBody = await res.json();
+    } catch {
+      errorBody = {
+        error: "DownloadError",
+        message: `HTTP ${res.status} — ${res.statusText}`,
+        status_code: res.status,
+        request_id: res.headers.get("X-Request-ID") || "unknown",
+        path,
+      };
+    }
+    throw errorBody;
+  }
+
+  const blob = await res.blob();
+  const url = window.URL.createObjectURL(blob);
+  const a = window.document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  window.document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
 }
 
 // ─── Auth API ────────────────────────────────────────────
@@ -195,7 +283,18 @@ export const authApi = {
       body: form.toString(),
     });
     if (!res.ok) {
-      const err = await res.json();
+      let err: APIError;
+      try {
+        err = await res.json();
+      } catch {
+        err = {
+          error: "AuthError",
+          message: `HTTP ${res.status} — ${res.statusText}`,
+          status_code: res.status,
+          request_id: res.headers.get("X-Request-ID") || "unknown",
+          path: "/auth/token",
+        };
+      }
       throw err;
     }
     return res.json();
@@ -211,6 +310,16 @@ export const documentsApi = {
   list: (page = 1, limit = 20): Promise<Document[]> =>
     apiFetch(`/documents?page=${page}&limit=${limit}`),
 
+  listAll: async (): Promise<Document[]> => {
+    const all: Document[] = [];
+    for (let page = 1; page <= 50; page++) {
+      const batch = await documentsApi.list(page, 100);
+      all.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return all;
+  },
+
   get: (id: number): Promise<Document> =>
     apiFetch(`/documents/${id}`),
 
@@ -223,7 +332,10 @@ export const documentsApi = {
     });
   },
 
-  search: (id: number, query: string, limit = 5): Promise<any[]> =>
+  delete: (id: number): Promise<{ status: string; message: string }> =>
+    apiFetch(`/documents/${id}`, { method: "DELETE" }),
+
+  search: (id: number, query: string, limit = 5): Promise<Array<{ score: number; text: string; page_number: number }>> =>
     apiFetch(`/documents/${id}/search?query=${encodeURIComponent(query)}&top_k=${limit}`),
 
   chat: (id: number, message: string, history: Array<{ role: string; content: string }>): Promise<{ answer: string; citations: Array<{ text: string; page_number: number }> }> =>
@@ -238,6 +350,16 @@ export const documentsApi = {
 export const frameworksApi = {
   list: (page = 1, limit = 20): Promise<Framework[]> =>
     apiFetch(`/frameworks?page=${page}&limit=${limit}`),
+
+  listAll: async (): Promise<Framework[]> => {
+    const all: Framework[] = [];
+    for (let page = 1; page <= 50; page++) {
+      const batch = await frameworksApi.list(page, 100);
+      all.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return all;
+  },
 
   create: (data: {
     name: string;
@@ -295,26 +417,98 @@ export const auditsApi = {
   compare: (jobA: number, jobB: number): Promise<any> =>
     apiFetch(`/audits/compare?job_a=${jobA}&job_b=${jobB}`),
 
+  downloadPdf: (jobId: number): Promise<void> =>
+    apiDownload(`/audits/${jobId}/pdf`, `aegispact-scorecard-${jobId}.pdf`),
+
+  downloadComparisonPdf: (jobA: number, jobB: number): Promise<void> =>
+    apiDownload(
+      `/audits/compare/pdf?id_a=${jobA}&id_b=${jobB}`,
+      `aegispact-comparison-${jobA}-to-${jobB}.pdf`
+    ),
+
+  downloadCsv: (): Promise<void> =>
+    apiDownload("/audits/export", "aegispact-compliance-logs.csv"),
+
   /**
-   * Returns an EventSource connected to the SSE progress stream.
-   * Usage: const es = auditsApi.streamProgress(jobId, onMessage, onDone)
+   * Streams SSE audit progress using authenticated fetch + ReadableStream
+   * so the Bearer token is sent in Authorization headers rather than URL query strings.
    */
   streamProgress: (
     jobId: number,
-    onMessage: (data: { step: number; total: number; message: string; done: boolean }) => void,
-    onDone?: () => void
-  ): EventSource => {
-    const es = new EventSource(`${API_BASE}/audits/${jobId}/stream`);
-    es.onmessage = (e) => {
-      const data = JSON.parse(e.data);
-      onMessage(data);
-      if (data.done) {
-        es.close();
-        onDone?.();
+    onMessage: (data: { step: number; total: number; message: string; status?: string; done: boolean }) => void,
+    onDone?: () => void,
+    onError?: () => void
+  ): { close: () => void } => {
+    const controller = new AbortController();
+
+    (async () => {
+      try {
+        let token = TokenStore.get();
+        const doFetch = (authToken: string | null) =>
+          fetch(`${API_BASE}/audits/${jobId}/stream`, {
+            method: "GET",
+            headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+            credentials: "include",
+            signal: controller.signal,
+          });
+
+        let res = await doFetch(token);
+        if (res.status === 401) {
+          const refreshed = await getRefreshedAccessToken();
+          if (refreshed) {
+            token = refreshed;
+            res = await doFetch(token);
+          }
+        }
+
+        if (!res.ok || !res.body) {
+          if (!controller.signal.aborted) onError?.();
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let finished = false;
+
+        while (!controller.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split(/\r?\n\r?\n/);
+          buffer = frames.pop() ?? "";
+
+          for (const frame of frames) {
+            const dataLines = frame
+              .split(/\r?\n/)
+              .filter((line) => line.startsWith("data:"))
+              .map((line) => line.slice(5).trimStart());
+            if (dataLines.length === 0) continue;
+
+            const data = JSON.parse(dataLines.join("\n"));
+            onMessage(data);
+            if (data.done) {
+              finished = true;
+              controller.abort();
+              onDone?.();
+              break;
+            }
+          }
+        }
+
+        if (!finished && !controller.signal.aborted) {
+          onDone?.();
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          onError?.();
+        }
       }
+    })();
+
+    return {
+      close: () => controller.abort(),
     };
-    es.onerror = () => es.close();
-    return es;
   },
 };
 

@@ -1,6 +1,7 @@
 import io
 from datetime import datetime
 from typing import List, Dict, Any
+from xml.sax.saxutils import escape as xml_escape
 
 from reportlab.lib.pagesizes import letter
 from reportlab.lib import colors
@@ -19,16 +20,24 @@ BORDER_COLOR = colors.HexColor("#e2e8f0")   # Slate 200
 VERDICT_COLORS = {
     "COMPLIANT": colors.HexColor("#d1fae5"),      # emerald 100
     "NON_COMPLIANT": colors.HexColor("#ffe4e6"),  # rose 100
-    "NEEDS_REVIEW": colors.HexColor("#fef3c7"),   # amber 100
+    "WARNING": colors.HexColor("#fef3c7"),        # amber 100
+    "NEEDS_REVIEW": colors.HexColor("#fef3c7"),   # amber 100 (legacy alias)
     "NOT_APPLICABLE": colors.HexColor("#f1f5f9")  # slate 100
 }
 
 VERDICT_TEXT_COLORS = {
     "COMPLIANT": colors.HexColor("#065f46"),
     "NON_COMPLIANT": colors.HexColor("#991b1b"),
+    "WARNING": colors.HexColor("#92400e"),
     "NEEDS_REVIEW": colors.HexColor("#92400e"),
     "NOT_APPLICABLE": colors.HexColor("#334155")
 }
+
+def _safe_text(val: Any) -> str:
+    """Escape XML special characters for ReportLab Paragraph markup."""
+    if val is None:
+        return ""
+    return xml_escape(str(val))
 
 class NumberedCanvas(canvas.Canvas):
     """
@@ -178,12 +187,12 @@ def generate_compliance_pdf(
 
     # 2. Metadata Table
     meta_data = [
-        [Paragraph("Document Name:", meta_label_style), Paragraph(doc_name, meta_val_style),
+        [Paragraph("Document Name:", meta_label_style), Paragraph(_safe_text(doc_name), meta_val_style),
          Paragraph("Compliance Score:", meta_label_style), Paragraph(f"{job.score:.1f}%", ParagraphStyle("ScoreVal", parent=meta_label_style, fontSize=12, textColor=colors.HexColor("#056346") if job.score >= 80 else colors.HexColor("#b91c1c")))],
-        [Paragraph("Framework:", meta_label_style), Paragraph(framework_name, meta_val_style),
-         Paragraph("Auditor Profile:", meta_label_style), Paragraph(auditor_name, meta_val_style)],
+        [Paragraph("Framework:", meta_label_style), Paragraph(_safe_text(framework_name), meta_val_style),
+         Paragraph("Auditor Profile:", meta_label_style), Paragraph(_safe_text(auditor_name), meta_val_style)],
         [Paragraph("Job Identifier:", meta_label_style), Paragraph(f"#{job.id}", meta_val_style),
-         Paragraph("Status:", meta_label_style), Paragraph(job.status.value, meta_val_style)]
+         Paragraph("Status:", meta_label_style), Paragraph(_safe_text(job.status.value), meta_val_style)]
     ]
     meta_table = Table(meta_data, colWidths=[110, 150, 110, 134])
     meta_table.setStyle(TableStyle([
@@ -222,13 +231,15 @@ def generate_compliance_pdf(
     # 4. Findings List Header
     story.append(Paragraph("Compliance Findings Details", h1_style))
 
-    # Group findings
-    compliant_findings = [f for f in findings if f["verdict"] == "COMPLIANT"]
+    # Group findings (preserve all verdicts without dropping unknown values)
     non_compliant_findings = [f for f in findings if f["verdict"] == "NON_COMPLIANT"]
-    review_findings = [f for f in findings if f["verdict"] == "NEEDS_REVIEW"]
+    review_findings = [f for f in findings if f["verdict"] in ("WARNING", "NEEDS_REVIEW")]
+    compliant_findings = [f for f in findings if f["verdict"] == "COMPLIANT"]
     na_findings = [f for f in findings if f["verdict"] == "NOT_APPLICABLE"]
+    known_verdicts = {"NON_COMPLIANT", "WARNING", "NEEDS_REVIEW", "COMPLIANT", "NOT_APPLICABLE"}
+    other_findings = [f for f in findings if f["verdict"] not in known_verdicts]
 
-    ordered_findings = non_compliant_findings + review_findings + compliant_findings + na_findings
+    ordered_findings = non_compliant_findings + review_findings + other_findings + compliant_findings + na_findings
 
     for idx, f in enumerate(ordered_findings):
         verdict = f["verdict"]
@@ -248,9 +259,9 @@ def generate_compliance_pdf(
         
         title_bar_data = [
             [
-                Paragraph(f"Rule: {f['rule_id']}", meta_label_style),
-                Paragraph(f["rule_title"], meta_val_style),
-                Paragraph(verdict, verdict_badge_style)
+                Paragraph(f"Rule: {_safe_text(f.get('rule_id'))}", meta_label_style),
+                Paragraph(_safe_text(f.get("rule_title")), meta_val_style),
+                Paragraph(_safe_text(verdict), verdict_badge_style)
             ]
         ]
         title_table = Table(title_bar_data, colWidths=[110, 294, 100])
@@ -267,11 +278,11 @@ def generate_compliance_pdf(
         # Citations and Reasonings
         if f.get("clause_text"):
             page_text = f" (Page {f['page_number']})" if f.get("page_number") else ""
-            finding_elements.append(Paragraph(f"<b>Verbatim Citation{page_text}:</b>", ParagraphStyle("CiteTitle", parent=body_style, fontSize=9, textColor=TEXT_MUTED)))
-            finding_elements.append(Paragraph(f'"{f["clause_text"]}"', code_style))
+            finding_elements.append(Paragraph(f"<b>Verbatim Citation{_safe_text(page_text)}:</b>", ParagraphStyle("CiteTitle", parent=body_style, fontSize=9, textColor=TEXT_MUTED)))
+            finding_elements.append(Paragraph(f'"{_safe_text(f["clause_text"])}"', code_style))
             
         finding_elements.append(Paragraph("<b>Compliance Analysis:</b>", ParagraphStyle("AnalTitle", parent=body_style, fontSize=9, textColor=TEXT_MUTED)))
-        finding_elements.append(Paragraph(f["explanation"], ParagraphStyle("ExplanationText", parent=body_style, leftIndent=10)))
+        finding_elements.append(Paragraph(_safe_text(f.get("explanation")), ParagraphStyle("ExplanationText", parent=body_style, leftIndent=10)))
         
         # Human Override details if applicable
         if f.get("is_overridden"):
@@ -286,7 +297,7 @@ def generate_compliance_pdf(
                 borderPadding=6,
                 spaceBefore=5
             )
-            finding_elements.append(Paragraph(f"⚠️ <b>Human Auditor Override Note:</b> Verdict manually updated to <b>{f['overridden_status']}</b>. Justification: {f['overridden_explanation']}", override_style))
+            finding_elements.append(Paragraph(f"⚠️ <b>Human Auditor Override Note:</b> Verdict manually updated to <b>{_safe_text(f.get('overridden_status'))}</b>. Justification: {_safe_text(f.get('overridden_explanation'))}", override_style))
 
         finding_elements.append(Spacer(1, 15))
         story.append(KeepTogether(finding_elements))
@@ -394,10 +405,10 @@ def generate_comparison_pdf(
     # 2. Side-by-Side Metadata Table
     meta_data = [
         [Paragraph("Comparison Metric", meta_label_style), Paragraph("Audit Job A (Original)", meta_label_style), Paragraph("Audit Job B (Comparison)", meta_label_style)],
-        [Paragraph("Document Name:", meta_label_style), Paragraph(doc_a_name, meta_val_style), Paragraph(doc_b_name, meta_val_style)],
+        [Paragraph("Document Name:", meta_label_style), Paragraph(_safe_text(doc_a_name), meta_val_style), Paragraph(_safe_text(doc_b_name), meta_val_style)],
         [Paragraph("Compliance Score:", meta_label_style), Paragraph(f"{job_a.score:.1f}%", meta_val_style), Paragraph(f"{job_b.score:.1f}%", meta_val_style)],
-        [Paragraph("Framework Config:", meta_label_style), Paragraph(framework_name, meta_val_style), Paragraph(framework_name, meta_val_style)],
-        [Paragraph("Auditor Profile:", meta_label_style), Paragraph(auditor_name, meta_val_style), Paragraph(auditor_name, meta_val_style)]
+        [Paragraph("Framework Config:", meta_label_style), Paragraph(_safe_text(framework_name), meta_val_style), Paragraph(_safe_text(framework_name), meta_val_style)],
+        [Paragraph("Auditor Profile:", meta_label_style), Paragraph(_safe_text(auditor_name), meta_val_style), Paragraph(_safe_text(auditor_name), meta_val_style)]
     ]
     meta_table = Table(meta_data, colWidths=[120, 192, 192])
     meta_table.setStyle(TableStyle([
@@ -435,8 +446,8 @@ def generate_comparison_pdf(
         # Title bar table
         title_bar_data = [
             [
-                Paragraph(f"Rule: {rule['rule_id']}", meta_label_style),
-                Paragraph(rule["rule_title"], meta_val_style),
+                Paragraph(f"Rule: {_safe_text(rule.get('rule_id'))}", meta_label_style),
+                Paragraph(_safe_text(rule.get("rule_title")), meta_val_style),
                 Paragraph("VERDICT CHANGED" if changed else "NO CHANGE", ParagraphStyle("Badge", parent=meta_label_style, textColor=border_col, fontSize=8))
             ]
         ]
@@ -465,16 +476,16 @@ def generate_comparison_pdf(
         
         side_data = [
             [
-                Paragraph(f"<b>Job A Verdict: {verdict_a}</b>", col_style_a),
-                Paragraph(f"<b>Job B Verdict: {verdict_b}</b>", col_style_b)
+                Paragraph(f"<b>Job A Verdict: {_safe_text(verdict_a)}</b>", col_style_a),
+                Paragraph(f"<b>Job B Verdict: {_safe_text(verdict_b)}</b>", col_style_b)
             ],
             [
-                Paragraph(f"<i>Citation: {rule.get('clause_a') or 'No citation'}</i> (Page {rule.get('page_a') or 1})", body_style),
-                Paragraph(f"<i>Citation: {rule.get('clause_b') or 'No citation'}</i> (Page {rule.get('page_b') or 1})", body_style)
+                Paragraph(f"<i>Citation: {_safe_text(rule.get('clause_a') or 'No citation')}</i> (Page {_safe_text(rule.get('page_a') if rule.get('page_a') is not None else 'N/A')})", body_style),
+                Paragraph(f"<i>Citation: {_safe_text(rule.get('clause_b') or 'No citation')}</i> (Page {_safe_text(rule.get('page_b') if rule.get('page_b') is not None else 'N/A')})", body_style)
             ],
             [
-                Paragraph(rule.get("explanation_a") or "No explanation", body_style),
-                Paragraph(rule.get("explanation_b") or "No explanation", body_style)
+                Paragraph(_safe_text(rule.get("explanation_a") or "No explanation"), body_style),
+                Paragraph(_safe_text(rule.get("explanation_b") or "No explanation"), body_style)
             ]
         ]
         

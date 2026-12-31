@@ -98,6 +98,6 @@ body {
 
 /* ── Touch-friendly tap targets on mobile ── */
 @media (max-width: 640px) {
-  button, a { min-height: 44px; }
+  input, select, textarea, button[type="submit"] { min-height: 44px; }
 }
 

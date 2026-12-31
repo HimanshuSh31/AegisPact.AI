@@ -31,7 +31,7 @@ export default function SearchExplorerPage() {
     const fetchDocs = async () => {
       if (!isAuthenticated) return;
       try {
-        const list = await documentsApi.list();
+        const list = await documentsApi.listAll();
         // Only allow searching completed documents
         const completed = list.filter((d) => d.status === "COMPLETED");
         setDocuments(completed);

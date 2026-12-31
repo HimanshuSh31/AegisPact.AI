@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -8,7 +8,7 @@ import {
   FileText, CheckCircle2, Play, BookOpen, AlertTriangle
 } from "lucide-react";
 import {
-  schedulesApi, documentsApi, frameworksApi,
+  schedulesApi, documentsApi, frameworksApi, parseUtcDate,
   type AuditSchedule, type Document, type Framework
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -34,12 +34,12 @@ export default function SchedulerPage() {
     if (!authLoading && !isAuthenticated) router.push("/login");
   }, [authLoading, isAuthenticated, router]);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     try {
       const [schedList, docList, fwList] = await Promise.all([
         schedulesApi.list(),
-        documentsApi.list(),
-        frameworksApi.list()
+        documentsApi.listAll(),
+        frameworksApi.listAll()
       ]);
       setSchedules(schedList);
       setDocuments(docList.filter((d) => d.status === "COMPLETED"));
@@ -49,11 +49,11 @@ export default function SchedulerPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [toastError]);
 
   useEffect(() => {
     if (isAuthenticated) loadData();
-  }, [isAuthenticated]);
+  }, [isAuthenticated, loadData]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -148,7 +148,7 @@ export default function SchedulerPage() {
                 <select
                   value={selectedDocId}
                   onChange={(e) => setSelectedDocId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-850 bg-slate-950/80 px-4 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-4 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
                   required
                 >
                   <option value="">— Select Document —</option>
@@ -163,7 +163,7 @@ export default function SchedulerPage() {
                 <select
                   value={selectedFwId}
                   onChange={(e) => setSelectedFwId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-850 bg-slate-950/80 px-4 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-4 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
                   required
                 >
                   <option value="">— Select Framework —</option>
@@ -178,7 +178,7 @@ export default function SchedulerPage() {
                 <select
                   value={cronExpression}
                   onChange={(e) => setCronExpression(e.target.value)}
-                  className="w-full rounded-lg border border-slate-850 bg-slate-950/80 px-4 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-4 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
                 >
                   <option value="hourly">Hourly (Every 60 minutes)</option>
                   <option value="daily">Daily (At 12:00 AM UTC)</option>
@@ -223,7 +223,7 @@ export default function SchedulerPage() {
                 schedules.map((s) => {
                   const docName = docMap.get(s.document_id) || `Contract #${s.document_id}`;
                   const fwName = fwMap.get(s.framework_id) || `Framework #${s.framework_id}`;
-                  const nextRun = new Date(s.next_run_at).toLocaleString();
+                  const nextRun = parseUtcDate(s.next_run_at).toLocaleString();
                   
                   return (
                     <div key={s.id} className="rounded-lg border border-slate-900 bg-slate-900/10 p-4 space-y-3 relative group">

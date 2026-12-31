@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -32,27 +32,33 @@ export default function PolicyBuilderPage() {
     if (!authLoading && !isAuthenticated) router.push("/login");
   }, [authLoading, isAuthenticated, router]);
 
-  const loadFrameworks = async () => {
+  const loadFrameworks = useCallback(async () => {
     try {
-      const list = await frameworksApi.list();
+      const list = await frameworksApi.listAll();
       setFrameworks(list);
     } catch (e: any) {
       toastError("Load Failed", e?.message || "Failed to load policy frameworks.");
     } finally {
       setLoading(false);
     }
-  };
+  }, [toastError]);
 
   useEffect(() => {
     if (isAuthenticated) loadFrameworks();
-  }, [isAuthenticated]);
+  }, [isAuthenticated, loadFrameworks]);
 
   const handleAddRule = () => {
-    const nextIdx = rules.length + 1;
+    const existingIds = new Set(rules.map((r) => r.rule_id.trim()));
+    let nextIdx = rules.length + 1;
+    let candidate = `RULE_${String(nextIdx).padStart(2, "0")}`;
+    while (existingIds.has(candidate)) {
+      nextIdx += 1;
+      candidate = `RULE_${String(nextIdx).padStart(2, "0")}`;
+    }
     setRules((prev) => [
       ...prev,
       {
-        rule_id: `RULE_${String(nextIdx).padStart(2, "0")}`,
+        rule_id: candidate,
         title: "Policy Control Title",
         description: "Specify audit verification criteria text here...",
         severity: "MEDIUM"
@@ -82,6 +88,20 @@ export default function PolicyBuilderPage() {
       toastError("Fields Required", "Please provide a name and description.");
       return;
     }
+
+    const seenRuleIds = new Set<string>();
+    for (const r of rules) {
+      const rid = r.rule_id.trim();
+      if (!rid) {
+        toastError("Invalid Rule ID", "Every rule must have a non-empty Rule ID.");
+        return;
+      }
+      if (seenRuleIds.has(rid)) {
+        toastError("Duplicate Rule ID", `Rule ID "${rid}" appears more than once.`);
+        return;
+      }
+      seenRuleIds.add(rid);
+    }
     
     setSaving(true);
     try {
@@ -110,7 +130,7 @@ export default function PolicyBuilderPage() {
     setEditingId(fw.id);
     setName(fw.name);
     setDescription(fw.description);
-    setRules(fw.rules);
+    setRules(fw.rules.map((r) => ({ ...r })));
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -118,6 +138,12 @@ export default function PolicyBuilderPage() {
     if (!window.confirm(`Are you sure you want to permanently delete Policy Framework #${id}?`)) return;
     try {
       await frameworksApi.delete(id);
+      if (editingId === id) {
+        setEditingId(null);
+        setName("");
+        setDescription("");
+        setRules([{ rule_id: "RULE_01", title: "New Requirement Rule", description: "Verifies standard compliance conditions...", severity: "MEDIUM" }]);
+      }
       toastSuccess("Framework Deleted", "Policy configuration deleted successfully.");
       await loadFrameworks();
     } catch (e: any) {
@@ -178,7 +204,7 @@ export default function PolicyBuilderPage() {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. EU-GDPR Compliance Checklist"
-                  className="w-full rounded-lg border border-slate-850 bg-slate-950/80 px-4 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-4 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
                   required
                 />
               </div>
@@ -190,7 +216,7 @@ export default function PolicyBuilderPage() {
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="e.g. Compliance audits for third party processor agreements evaluating security controls and subprocessor conditions."
                   rows={2}
-                  className="w-full rounded-lg border border-slate-850 bg-slate-950/80 px-4 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-4 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
                   required
                 />
               </div>
@@ -227,7 +253,7 @@ export default function PolicyBuilderPage() {
                             value={rule.rule_id}
                             onChange={(e) => handleRuleChange(idx, "rule_id", e.target.value)}
                             placeholder="GDPR_01"
-                            className="w-full rounded-md border border-slate-850 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none font-mono"
+                            className="w-full rounded-md border border-slate-800 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none font-mono"
                             required
                           />
                         </div>
@@ -238,7 +264,7 @@ export default function PolicyBuilderPage() {
                             value={rule.title}
                             onChange={(e) => handleRuleChange(idx, "title", e.target.value)}
                             placeholder="Subprocessor Notification"
-                            className="w-full rounded-md border border-slate-850 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                            className="w-full rounded-md border border-slate-800 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
                             required
                           />
                         </div>
@@ -251,7 +277,7 @@ export default function PolicyBuilderPage() {
                           onChange={(e) => handleRuleChange(idx, "description", e.target.value)}
                           placeholder="Verifies that the processor must notify the controller of any updates..."
                           rows={2}
-                          className="w-full rounded-md border border-slate-850 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                          className="w-full rounded-md border border-slate-800 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
                           required
                         />
                       </div>
@@ -262,7 +288,7 @@ export default function PolicyBuilderPage() {
                           <select
                             value={rule.severity}
                             onChange={(e) => handleRuleChange(idx, "severity", e.target.value)}
-                            className="w-full rounded-md border border-slate-850 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                            className="w-full rounded-md border border-slate-800 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
                           >
                             <option value="HIGH">High</option>
                             <option value="MEDIUM">Medium</option>
@@ -342,14 +368,14 @@ export default function PolicyBuilderPage() {
                           className="text-slate-400 hover:text-white transition-colors"
                           title="Edit Policy"
                         >
-                          <Edit3 className="h-4.5 w-4.5" />
+                          <Edit3 className="h-4 w-4" />
                         </button>
                         <button
                           onClick={() => handleDelete(fw.id)}
                           className="text-slate-500 hover:text-red-400 transition-colors"
                           title="Delete Policy"
                         >
-                          <Trash2 className="h-4.5 w-4.5" />
+                          <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
                     </div>

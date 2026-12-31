@@ -22,6 +22,11 @@ const VERDICTS: Record<string, { label: string; pill: string; icon: any }> = {
     pill: "bg-rose-950/50 text-rose-400 border-rose-900/40",
     icon: <XCircle className="h-3 w-3 inline" />
   },
+  WARNING: {
+    label: "Warning",
+    pill: "bg-amber-950/50 text-amber-400 border-amber-900/40",
+    icon: <AlertTriangle className="h-3 w-3 inline" />
+  },
   NEEDS_REVIEW: {
     label: "Needs Review",
     pill: "bg-amber-950/50 text-amber-400 border-amber-900/40",
@@ -37,13 +42,14 @@ const VERDICTS: Record<string, { label: string; pill: string; icon: any }> = {
 export default function CompareAuditsPage() {
   const router = useRouter();
   const { isAuthenticated, isLoading: authLoading } = useAuth();
-  const { error: toastError } = useToast();
+  const { error: toastError, success: toastSuccess } = useToast();
 
   const [auditJobs, setAuditJobs] = useState<AuditJob[]>([]);
   const [jobAId, setJobAId] = useState<string>("");
   const [jobBId, setJobBId] = useState<string>("");
   const [loadingJobs, setLoadingJobs] = useState<boolean>(true);
   const [comparing, setComparing] = useState<boolean>(false);
+  const [downloadingPdf, setDownloadingPdf] = useState<boolean>(false);
   const [comparison, setComparison] = useState<any>(null);
 
   useEffect(() => {
@@ -55,20 +61,12 @@ export default function CompareAuditsPage() {
     const fetchJobs = async () => {
       if (!isAuthenticated) return;
       try {
-        // Query recent completed audits from api
-        const res = await fetch("http://localhost:8000/api/v1/audits", {
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem("aegispact_token")}`
-          }
-        });
-        if (res.ok) {
-          const list = await res.json();
-          const completed = list.filter((j: any) => j.status === "COMPLETED");
-          setAuditJobs(completed);
-          if (completed.length > 1) {
-            setJobAId(String(completed[0].id));
-            setJobBId(String(completed[1].id));
-          }
+        const list = await auditsApi.list();
+        const completed = list.filter((j) => j.status === "COMPLETED");
+        setAuditJobs(completed);
+        if (completed.length > 1) {
+          setJobAId(String(completed[0].id));
+          setJobBId(String(completed[1].id));
         }
       } catch (e: any) {
         toastError("Failed to load audit list", e?.message);
@@ -78,6 +76,19 @@ export default function CompareAuditsPage() {
     };
     fetchJobs();
   }, [isAuthenticated, toastError]);
+
+  const handleDownloadComparisonPdf = async () => {
+    if (!jobAId || !jobBId) return;
+    setDownloadingPdf(true);
+    try {
+      await auditsApi.downloadComparisonPdf(Number(jobAId), Number(jobBId));
+      toastSuccess("Report Downloaded", "Comparison PDF scorecard downloaded successfully.");
+    } catch (e: any) {
+      toastError("Download Failed", e?.message || "Verify server connectivity.");
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
 
   const handleCompare = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,7 +154,7 @@ export default function CompareAuditsPage() {
                 <option value="">— Choose Audit A —</option>
                 {auditJobs.map((j) => (
                   <option key={j.id} value={j.id}>
-                    Job #{j.id} — Doc #{j.document_id} ({j.compliance_score}%)
+                    Job #{j.id} — Doc #{j.document_id} ({j.score != null ? j.score.toFixed(1) : "0.0"}%)
                   </option>
                 ))}
               </select>
@@ -159,7 +170,7 @@ export default function CompareAuditsPage() {
                 <option value="">— Choose Audit B —</option>
                 {auditJobs.map((j) => (
                   <option key={j.id} value={j.id}>
-                    Job #{j.id} — Doc #{j.document_id} ({j.compliance_score}%)
+                    Job #{j.id} — Doc #{j.document_id} ({j.score != null ? j.score.toFixed(1) : "0.0"}%)
                   </option>
                 ))}
               </select>
@@ -196,14 +207,15 @@ export default function CompareAuditsPage() {
               <div>
                 <h3 className="text-sm font-bold text-slate-400 uppercase tracking-wider">Comparison Overview</h3>
               </div>
-              <a
-                href={`http://localhost:8000/api/v1/audits/compare/pdf?id_a=${jobAId}&id_b=${jobBId}`}
-                target="_blank"
-                rel="noreferrer"
-                className="rounded-lg border border-slate-800 hover:border-slate-700 bg-slate-900/50 hover:bg-slate-900 text-xs font-semibold px-3 py-2 text-indigo-400 hover:text-indigo-300 transition-all flex items-center gap-1.5"
+              <button
+                type="button"
+                onClick={handleDownloadComparisonPdf}
+                disabled={downloadingPdf}
+                className="rounded-lg border border-slate-800 hover:border-slate-700 bg-slate-900/50 hover:bg-slate-900 disabled:opacity-50 text-xs font-semibold px-3 py-2 text-indigo-400 hover:text-indigo-300 transition-all flex items-center gap-1.5"
               >
+                {downloadingPdf && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 Download Comparison PDF
-              </a>
+              </button>
             </div>
 
             {/* Scorecard side by side */}
@@ -217,7 +229,7 @@ export default function CompareAuditsPage() {
                     <p className="text-xs text-slate-400 mt-0.5">{comparison.job_a.framework_name}</p>
                   </div>
                   <div className="text-right">
-                    <p className="text-2xl font-black text-rose-400">{comparison.job_a.score.toFixed(1)}%</p>
+                    <p className="text-2xl font-black text-rose-400">{(comparison.job_a.score ?? 0).toFixed(1)}%</p>
                     <p className="text-[9px] text-slate-500 uppercase font-semibold">Compliance Score</p>
                   </div>
                 </div>
@@ -232,7 +244,7 @@ export default function CompareAuditsPage() {
                     <p className="text-xs text-slate-400 mt-0.5">{comparison.job_b.framework_name}</p>
                   </div>
                   <div className="text-right">
-                    <p className="text-2xl font-black text-emerald-400">{comparison.job_b.score.toFixed(1)}%</p>
+                    <p className="text-2xl font-black text-emerald-400">{(comparison.job_b.score ?? 0).toFixed(1)}%</p>
                     <p className="text-[9px] text-slate-500 uppercase font-semibold">Compliance Score</p>
                   </div>
                 </div>

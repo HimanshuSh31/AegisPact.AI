@@ -5,9 +5,9 @@ services:
     image: postgres:15-alpine
     container_name: contract_postgres
     environment:
-      POSTGRES_DB: contract_auditor
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password123
+      POSTGRES_DB: ${POSTGRES_DB:-contract_auditor}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password123}
     ports:
       - "5432:5432"
     volumes:
@@ -57,13 +57,16 @@ services:
       dockerfile: Dockerfile
     container_name: contract_api
     environment:
-      - DATABASE_URL=postgresql+asyncpg://postgres:password123@postgres:5432/contract_auditor
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password123}@postgres:5432/${POSTGRES_DB:-contract_auditor}
       - REDIS_URL=redis://redis:6379/0
       - QDRANT_URL=http://vector-db:6333
-      - JWT_SECRET=supersecretjwtkey12345!@#
+      - JWT_SECRET=${JWT_SECRET:-supersecretjwtkey12345!@#}
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - UPLOAD_DIR=/workspace/uploads
     ports:
       - "8000:8000"
+    volumes:
+      - uploads_data:/workspace/uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -80,11 +83,14 @@ services:
       dockerfile: Dockerfile.worker
     container_name: contract_worker
     environment:
-      - DATABASE_URL=postgresql+asyncpg://postgres:password123@postgres:5432/contract_auditor
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password123}@postgres:5432/${POSTGRES_DB:-contract_auditor}
       - REDIS_URL=redis://redis:6379/0
       - QDRANT_URL=http://vector-db:6333
-      - JWT_SECRET=supersecretjwtkey12345!@#
+      - JWT_SECRET=${JWT_SECRET:-supersecretjwtkey12345!@#}
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - UPLOAD_DIR=/workspace/uploads
+    volumes:
+      - uploads_data:/workspace/uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -92,6 +98,20 @@ services:
         condition: service_healthy
       vector-db:
         condition: service_healthy
+    networks:
+      - auditor-network
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
+    container_name: contract_frontend
+    ports:
+      - "3000:3000"
+    depends_on:
+      - web-api
     networks:
       - auditor-network
 
@@ -107,7 +127,7 @@ services:
         condition: service_healthy
     environment:
       - CELERY_BROKER_URL=redis://redis:6379/0
-      - FLOWER_BASIC_AUTH=admin:aegispact2024
+      - FLOWER_BASIC_AUTH=${FLOWER_BASIC_AUTH:-admin:aegispact2024}
     networks:
       - auditor-network
 
@@ -121,6 +141,7 @@ services:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:
       - web-api
+      - frontend
     networks:
       - auditor-network
 
@@ -132,3 +153,4 @@ volumes:
   postgres_data:
   redis_data:
   qdrant_data:
+  uploads_data:

@@ -164,9 +164,14 @@ async def main():
         if os.path.exists(DB_FILE):
             try:
                 os.remove(DB_FILE)
-            except:
+            except Exception:
                 pass
 
-if __name__ == "__main__":
+
+def test_polish_and_security_sync():
     asyncio.run(main())
+
+
+if __name__ == "__main__":
+    test_polish_and_security_sync()
 

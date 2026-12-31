@@ -15,7 +15,7 @@ import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
 import { StatCardSkeleton, DocumentRowSkeleton, TableRowSkeleton } from "@/lib/skeletons";
 import {
-  documentsApi, frameworksApi, auditsApi,
+  documentsApi, frameworksApi, auditsApi, healthApi, parseUtcDate,
   type Document, type Framework, type AuditJob
 } from "@/lib/api";
 
@@ -28,7 +28,9 @@ function formatBytes(bytes: number): string {
 }
 
 function formatDate(iso: string): string {
-  return new Date(iso).toLocaleString("en-GB", {
+  const dt = parseUtcDate(iso);
+  if (Number.isNaN(dt.getTime())) return "—";
+  return dt.toLocaleString("en-GB", {
     day: "2-digit", month: "short", year: "numeric",
     hour: "2-digit", minute: "2-digit"
   });
@@ -139,12 +141,18 @@ function DropZone({
 function ProgressStream({
   jobId,
   onComplete,
+  onError,
 }: {
   jobId: number;
   onComplete: () => void;
+  onError: () => void;
 }) {
   const [steps, setSteps] = useState<Array<{ message: string; step: number; total: number }>>([]);
   const [done, setDone] = useState(false);
+  const onCompleteRef = useRef(onComplete);
+  const onErrorRef = useRef(onError);
+  onCompleteRef.current = onComplete;
+  onErrorRef.current = onError;
 
   useEffect(() => {
     const es = auditsApi.streamProgress(
@@ -153,13 +161,13 @@ function ProgressStream({
         setSteps((prev) => [...prev.filter((s) => s.step !== data.step), data]);
         if (data.done) {
           setDone(true);
-          onComplete();
         }
       },
-      onComplete
+      () => onCompleteRef.current(),
+      () => onErrorRef.current()
     );
     return () => es.close();
-  }, [jobId, onComplete]);
+  }, [jobId]);
 
   if (steps.length === 0) return (
     <div className="flex items-center gap-2 text-xs text-slate-400">
@@ -200,6 +208,7 @@ export default function Dashboard() {
   const [documents, setDocuments] = useState<Document[]>([]);
   const [frameworks, setFrameworks] = useState<Framework[]>([]);
   const [jobs, setJobs] = useState<AuditJob[]>([]);
+  const [apiStatus, setApiStatus] = useState<"online" | "degraded" | "offline">("online");
   const [apiLoading, setApiLoading] = useState(true);
 
   // Upload state
@@ -224,15 +233,22 @@ export default function Dashboard() {
     if (!isAuthenticated) return;
     setApiLoading(true);
     try {
-      const [docs, fws, auditJobs] = await Promise.all([
-        documentsApi.list(),
-        frameworksApi.list(),
+      const [docs, fws, auditJobs, health] = await Promise.all([
+        documentsApi.listAll(),
+        frameworksApi.listAll(),
         auditsApi.list(),
+        healthApi.check().catch(() => null),
       ]);
       setDocuments(docs);
       setFrameworks(fws);
       setJobs(auditJobs);
+      if (!health) {
+        setApiStatus("offline");
+      } else {
+        setApiStatus(health.status === "healthy" ? "online" : "degraded");
+      }
     } catch (e: any) {
+      setApiStatus("offline");
       toastError("Failed to load data", e?.message || "Check your connection and try again.");
     } finally {
       setApiLoading(false);
@@ -240,6 +256,21 @@ export default function Dashboard() {
   }, [isAuthenticated, toastError]);
 
   useEffect(() => { loadData(); }, [loadData]);
+
+  // Poll documents while any uploaded contract is still parsing
+  const hasPendingDocs = documents.some(
+    (d) => d.status === "PENDING" || d.status === "PROCESSING"
+  );
+  useEffect(() => {
+    if (!isAuthenticated || !hasPendingDocs) return;
+    const timer = setInterval(async () => {
+      try {
+        const docs = await documentsApi.listAll();
+        setDocuments(docs);
+      } catch {}
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [isAuthenticated, hasPendingDocs]);
 
   // Handle real file upload
   const handleFileUpload = useCallback(async (file: File) => {
@@ -256,7 +287,9 @@ export default function Dashboard() {
         setDocuments((prev) => [doc, ...prev]);
         setIsUploading(false);
         setUploadProgress(0);
-        setSelectedDocIds((prev) => [...prev, doc.id]);
+        if (doc.status === "COMPLETED") {
+          setSelectedDocIds((prev) => [...prev, doc.id]);
+        }
         toastSuccess("Document uploaded", `"${doc.name}" is being parsed.`);
       }, 400);
     } catch (e: any) {
@@ -293,7 +326,11 @@ export default function Dashboard() {
     try {
       const updated = await auditsApi.get(completedJobId);
       setJobs((prev) => prev.map((j) => j.id === updated.id ? updated : j));
-      toastSuccess("Audit complete", updated.compliance_score != null ? `Compliance score: ${updated.compliance_score.toFixed(1)}%` : "View findings for details.");
+      if (updated.status === "FAILED") {
+        toastError("Audit failed", `Job #${updated.id} failed during processing.`);
+      } else {
+        toastSuccess("Audit complete", updated.score != null ? `Compliance score: ${updated.score.toFixed(1)}%` : "View findings for details.");
+      }
     } catch {}
     
     setActiveJobIds((prev) => {
@@ -303,7 +340,31 @@ export default function Dashboard() {
       }
       return remaining;
     });
-  }, [toastSuccess]);
+  }, [toastSuccess, toastError]);
+
+  const handleAuditStreamError = useCallback((failedJobId: number) => {
+    setActiveJobIds((prev) => {
+      const remaining = prev.filter((id) => id !== failedJobId);
+      if (remaining.length === 0) {
+        setIsAuditing(false);
+      }
+      return remaining;
+    });
+    auditsApi.get(failedJobId)
+      .then((updated) => {
+        setJobs((prev) => prev.map((j) => j.id === updated.id ? updated : j));
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleExportCsv = useCallback(async () => {
+    try {
+      await auditsApi.downloadCsv();
+      toastSuccess("Export downloaded", "Compliance audit logs exported to CSV.");
+    } catch (e: any) {
+      toastError("Export failed", e?.message || "Check authentication and server connectivity.");
+    }
+  }, [toastSuccess, toastError]);
 
   if (authLoading) {
     return (
@@ -384,7 +445,15 @@ export default function Dashboard() {
               <Activity className="h-4 w-4" /> System
             </div>
             <p className="text-[10px] text-slate-400">API Status</p>
-            <p className="text-sm font-bold text-emerald-400 mt-0.5">● Online</p>
+            <p className={`text-sm font-bold mt-0.5 ${
+              apiStatus === "online"
+                ? "text-emerald-400"
+                : apiStatus === "degraded"
+                  ? "text-amber-400"
+                  : "text-rose-400"
+            }`}>
+              {apiStatus === "online" ? "● Online" : apiStatus === "degraded" ? "● Degraded" : "● Offline"}
+            </p>
           </div>
           <button
             onClick={() => { logout(); router.push("/login"); }}
@@ -423,7 +492,13 @@ export default function Dashboard() {
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-3">
+            <Link
+              href="/search"
+              className="flex items-center gap-1.5 rounded-lg border border-slate-800 text-slate-400 hover:text-white hover:border-slate-700 px-3 py-1.5 text-xs font-semibold transition-all"
+            >
+              <Search className="h-4 w-4" /> Explorer
+            </Link>
             <Link
               href="/frameworks-builder"
               className="flex items-center gap-1.5 rounded-lg border border-slate-800 text-slate-400 hover:text-white hover:border-slate-700 px-3 py-1.5 text-xs font-semibold transition-all"
@@ -448,14 +523,13 @@ export default function Dashboard() {
             >
               <GitCompare className="h-4 w-4" /> Compare
             </Link>
-            <a
-              href="http://localhost:8000/api/v1/audits/export"
-              target="_blank"
-              rel="noreferrer"
+            <button
+              type="button"
+              onClick={handleExportCsv}
               className="flex items-center gap-1.5 rounded-lg border border-slate-800 text-indigo-400 hover:text-indigo-300 hover:border-slate-700 px-3 py-1.5 text-xs font-semibold transition-all"
             >
               <Download className="h-4 w-4" /> Export CSV
-            </a>
+            </button>
             <button onClick={loadData} className="p-2 rounded-lg border border-slate-800 text-slate-400 hover:text-white hover:border-slate-700 transition-all">
               <RefreshCw className="h-4 w-4" />
             </button>
@@ -481,7 +555,10 @@ export default function Dashboard() {
                   { label: "Contracts Ingested", value: String(documents.length), sub: "Files parsed" },
                   { label: "Active Audit Jobs", value: String(jobs.filter(j => j.status === "PROCESSING" || j.status === "PENDING").length), sub: "In Celery queue" },
                   { label: "Completed Audits", value: String(jobs.filter(j => j.status === "COMPLETED").length), sub: "Scorecards generated" },
-                  { label: "Avg Compliance Score", value: jobs.filter(j => j.compliance_score).length ? `${Math.round(jobs.filter(j => j.compliance_score).reduce((a, j) => a + (j.compliance_score || 0), 0) / jobs.filter(j => j.compliance_score).length)}%` : "—", sub: "Across all audits" },
+                  { label: "Avg Compliance Score", value: (() => {
+                    const scored = jobs.filter(j => j.status === "COMPLETED" && j.score != null);
+                    return scored.length ? `${Math.round(scored.reduce((a, j) => a + (j.score ?? 0), 0) / scored.length)}%` : "—";
+                  })(), sub: "Across all audits" },
                 ].map(({ label, value, sub }) => (
                   <div key={label} className="rounded-xl border border-slate-900 bg-slate-900/30 p-6">
                     <p className="text-xs font-medium text-slate-400 uppercase tracking-wider">{label}</p>
@@ -515,23 +592,40 @@ export default function Dashboard() {
                         {documents.length === 0 ? (
                           <p className="text-xs text-slate-500 italic">No contracts uploaded yet.</p>
                         ) : (
-                          documents.map((d) => (
-                            <label key={d.id} className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer hover:text-white transition-colors">
-                              <input
-                                type="checkbox"
-                                checked={selectedDocIds.includes(d.id)}
-                                onChange={(e) => {
-                                  if (e.target.checked) {
-                                    setSelectedDocIds((prev) => [...prev, d.id]);
-                                  } else {
-                                    setSelectedDocIds((prev) => prev.filter((id) => id !== d.id));
-                                  }
-                                }}
-                                className="rounded border-slate-800 bg-slate-950 text-indigo-600 focus:ring-indigo-500"
-                              />
-                              <span className="truncate">{d.name}</span>
-                            </label>
-                          ))
+                          documents.map((d) => {
+                            const ready = d.status === "COMPLETED";
+                            return (
+                              <label
+                                key={d.id}
+                                className={`flex items-center gap-2 text-xs transition-colors ${
+                                  ready ? "text-slate-300 cursor-pointer hover:text-white" : "text-slate-500 cursor-not-allowed"
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  disabled={!ready}
+                                  checked={ready && selectedDocIds.includes(d.id)}
+                                  onChange={(e) => {
+                                    if (!ready) return;
+                                    if (e.target.checked) {
+                                      setSelectedDocIds((prev) => [...prev, d.id]);
+                                    } else {
+                                      setSelectedDocIds((prev) => prev.filter((id) => id !== d.id));
+                                    }
+                                  }}
+                                  className="rounded border-slate-800 bg-slate-950 text-indigo-600 focus:ring-indigo-500 disabled:opacity-40"
+                                />
+                                <span className="truncate">
+                                  {d.name}
+                                  {!ready && (
+                                    <span className={`ml-1 text-[10px] ${d.status === "FAILED" ? "text-rose-400" : "text-amber-400"}`}>
+                                      ({d.status === "FAILED" ? "failed" : "parsing..."})
+                                    </span>
+                                  )}
+                                </span>
+                              </label>
+                            );
+                          })
                         )}
                       </div>
                     </div>
@@ -567,7 +661,11 @@ export default function Dashboard() {
                             <span>Live Progress — Job #{jobId}</span>
                             <span className="text-[10px] text-slate-500 font-normal">SSE Stream</span>
                           </p>
-                          <ProgressStream jobId={jobId} onComplete={() => handleAuditComplete(jobId)} />
+                          <ProgressStream
+                            jobId={jobId}
+                            onComplete={() => handleAuditComplete(jobId)}
+                            onError={() => handleAuditStreamError(jobId)}
+                          />
                         </div>
                       ))}
                     </div>
@@ -600,19 +698,26 @@ export default function Dashboard() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-900">
-                        {jobs.map((job) => (
+                        {(() => {
+                          const docNameMap = new Map(documents.map((d) => [d.id, d.name]));
+                          const fwNameMap = new Map(frameworks.map((f) => [f.id, f.name]));
+                          return jobs.map((job) => (
                           <tr key={job.id} className="hover:bg-slate-900/30 transition-colors">
                             <td className="px-5 py-4 font-mono text-xs text-slate-500">#{job.id}</td>
-                            <td className="px-5 py-4 text-slate-300">Doc #{job.document_id}</td>
-                            <td className="px-5 py-4 text-slate-400">FW #{job.framework_id}</td>
+                            <td className="px-5 py-4 text-slate-300 max-w-[200px] truncate" title={docNameMap.get(job.document_id)}>
+                              {docNameMap.get(job.document_id) || `Doc #${job.document_id}`}
+                            </td>
+                            <td className="px-5 py-4 text-slate-400 max-w-[180px] truncate" title={fwNameMap.get(job.framework_id)}>
+                              {fwNameMap.get(job.framework_id) || `FW #${job.framework_id}`}
+                            </td>
                             <td className="px-5 py-4 text-center">
-                              {job.compliance_score != null ? (
+                              {job.status === "COMPLETED" && job.score != null ? (
                                 <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                                  job.compliance_score >= 80
+                                  job.score >= 80
                                     ? "bg-emerald-950/50 text-emerald-400 border border-emerald-900/40"
                                     : "bg-amber-950/50 text-amber-400 border border-amber-900/40"
                                 }`}>
-                                  {job.compliance_score.toFixed(1)}%
+                                  {job.score.toFixed(1)}%
                                 </span>
                               ) : <span className="text-slate-600">—</span>}
                             </td>
@@ -626,7 +731,8 @@ export default function Dashboard() {
                               </Link>
                             </td>
                           </tr>
-                        ))}
+                        ));
+                        })()}
                       </tbody>
                     </table>
                   </div>
@@ -710,23 +816,23 @@ export default function Dashboard() {
                 </h3>
                 <div className="grid gap-6 sm:grid-cols-3">
                   {(() => {
-                    const completed = jobs.filter((j) => j.ragas_faithfulness != null);
-                    const avg = (key: keyof AuditJob) =>
+                    const completed = jobs.filter((j) => j.eval_result != null);
+                    const avg = (key: "faithfulness" | "answer_relevance" | "context_recall") =>
                       completed.length
-                        ? Math.round(completed.reduce((a, j) => a + (Number(j[key]) || 0), 0) / completed.length * 100)
+                        ? Math.round(completed.reduce((a, j) => a + (Number(j.eval_result?.[key]) || 0), 0) / completed.length * 100)
                         : null;
                     return [
-                      { label: "Faithfulness", val: avg("ragas_faithfulness"), color: "emerald" },
-                      { label: "Answer Relevance", val: avg("ragas_relevance"), color: "indigo" },
-                      { label: "Context Recall", val: avg("ragas_recall"), color: "amber" },
-                    ].map(({ label, val, color }) => (
+                      { label: "Faithfulness", val: avg("faithfulness"), textClass: "text-emerald-400", barClass: "bg-emerald-500" },
+                      { label: "Answer Relevance", val: avg("answer_relevance"), textClass: "text-indigo-400", barClass: "bg-indigo-500" },
+                      { label: "Context Recall", val: avg("context_recall"), textClass: "text-amber-400", barClass: "bg-amber-500" },
+                    ].map(({ label, val, textClass, barClass }) => (
                       <div key={label} className="p-4 border border-slate-900 rounded-lg bg-slate-950/20 text-center">
                         <p className="text-xs text-slate-400">{label}</p>
-                        <h4 className={`text-2xl font-bold text-${color}-400 mt-1`}>
+                        <h4 className={`text-2xl font-bold ${textClass} mt-1`}>
                           {val != null ? `${val}%` : "—"}
                         </h4>
                         <div className="h-1 w-full bg-slate-900 rounded-full overflow-hidden mt-3">
-                          <div className={`h-full bg-${color}-500`} style={{ width: val ? `${val}%` : "0%" }} />
+                          <div className={`h-full ${barClass}`} style={{ width: val ? `${val}%` : "0%" }} />
                         </div>
                       </div>
                     ));
@@ -738,17 +844,17 @@ export default function Dashboard() {
                 <h3 className="text-sm font-bold text-white flex items-center gap-2 pb-3 border-b border-slate-900 mb-4">
                   <Activity className="h-4 w-4 text-indigo-400" /> Per-Job Ragas Breakdown
                 </h3>
-                {jobs.filter((j) => j.ragas_faithfulness != null).length === 0 ? (
+                {jobs.filter((j) => j.eval_result != null).length === 0 ? (
                   <p className="text-slate-500 text-sm text-center py-8">No evaluated jobs yet.</p>
                 ) : (
                   <div className="space-y-3">
-                    {jobs.filter((j) => j.ragas_faithfulness != null).map((job) => (
+                    {jobs.filter((j) => j.eval_result != null).map((job) => (
                       <div key={job.id} className="flex items-center justify-between p-3 border border-slate-900 rounded-lg text-xs">
                         <span className="text-slate-400 font-mono">Job #{job.id}</span>
                         <div className="flex gap-4 text-slate-300">
-                          <span>F: <b>{Math.round((job.ragas_faithfulness || 0) * 100)}%</b></span>
-                          <span>R: <b>{Math.round((job.ragas_relevance || 0) * 100)}%</b></span>
-                          <span>C: <b>{Math.round((job.ragas_recall || 0) * 100)}%</b></span>
+                          <span>F: <b>{Math.round((job.eval_result?.faithfulness || 0) * 100)}%</b></span>
+                          <span>R: <b>{Math.round((job.eval_result?.answer_relevance || 0) * 100)}%</b></span>
+                          <span>C: <b>{Math.round((job.eval_result?.context_recall || 0) * 100)}%</b></span>
                         </div>
                       </div>
                     ))}

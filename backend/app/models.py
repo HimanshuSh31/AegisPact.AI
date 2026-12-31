@@ -1,6 +1,8 @@
+import re
 from datetime import datetime
 from enum import Enum
 from typing import List, Optional, Dict, Any
+from pydantic import field_validator
 from sqlmodel import SQLModel, Field, Relationship, JSON, Column
 
 # Status Enums
@@ -70,8 +72,9 @@ class Document(SQLModel, table=True):
 class ComplianceFramework(SQLModel, table=True):
     __tablename__ = "compliance_framework"  # pluralizing issue in SQLModel
     id: Optional[int] = Field(default=None, primary_key=True)
-    name: str = Field(index=True, unique=True)
+    name: str = Field(index=True)
     description: str
+    organization_id: Optional[int] = Field(default=None, foreign_key="organization.id", index=True)
     created_at: datetime = Field(default_factory=datetime.utcnow)
     
     # Store the set of audit criteria rules/controls
@@ -123,11 +126,47 @@ class AuditFinding(SQLModel, table=True):
     overridden_at: Optional[datetime] = Field(default=None)
 
 # Pydantic schemas for request / response serialization
+def _validate_rules_list(rules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    for idx, rule in enumerate(rules):
+        if not isinstance(rule, dict):
+            raise ValueError(f"Rule at index {idx} must be an object.")
+        for required_key in ("rule_id", "title", "description"):
+            val = rule.get(required_key)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(f"Rule at index {idx} must include a non-empty '{required_key}' string.")
+    return rules
+
+
 class UserCreate(SQLModel):
     email: str
     password: str
     full_name: str
     organization_name: str
+
+    @field_validator("email")
+    @classmethod
+    def _validate_email(cls, v: str) -> str:
+        v = v.strip().lower()
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v):
+            raise ValueError("Invalid email address format.")
+        return v
+
+    @field_validator("password")
+    @classmethod
+    def _validate_password(cls, v: str) -> str:
+        if len(v) < 8:
+            raise ValueError("Password must be at least 8 characters long.")
+        if len(v) > 128:
+            raise ValueError("Password must not exceed 128 characters.")
+        return v
+
+    @field_validator("full_name", "organization_name")
+    @classmethod
+    def _validate_non_empty(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Field cannot be empty.")
+        return v
 
 class UserLogin(SQLModel):
     email: str
@@ -165,6 +204,11 @@ class FrameworkCreate(SQLModel):
     description: str
     rules: List[Dict[str, Any]]
 
+    @field_validator("rules")
+    @classmethod
+    def _validate_rules(cls, v: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        return _validate_rules_list(v)
+
 class AuditJobCreate(SQLModel):
     document_id: int
     framework_id: int
@@ -176,6 +220,14 @@ class AuditJobBatchCreate(SQLModel):
 class AuditFindingOverride(SQLModel):
     status: FindingStatus
     explanation: str
+
+    @field_validator("explanation")
+    @classmethod
+    def _validate_explanation(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Override explanation cannot be empty.")
+        return v
 
 
 class AuditSchedule(SQLModel, table=True):
@@ -198,3 +250,10 @@ class FrameworkUpdate(SQLModel):
     name: Optional[str] = None
     description: Optional[str] = None
     rules: Optional[List[Dict[str, Any]]] = None
+
+    @field_validator("rules")
+    @classmethod
+    def _validate_rules(cls, v: Optional[List[Dict[str, Any]]]) -> Optional[List[Dict[str, Any]]]:
+        if v is not None:
+            return _validate_rules_list(v)
+        return v

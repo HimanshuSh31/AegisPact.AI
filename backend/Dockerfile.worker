@@ -20,5 +20,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
+RUN useradd -m -u 10001 appuser \
+    && mkdir -p /workspace/uploads \
+    && chown -R appuser:appuser /workspace
+USER appuser
+
 # Run Celery worker command
 CMD ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info"]

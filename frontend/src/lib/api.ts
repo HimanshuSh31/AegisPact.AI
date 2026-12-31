@@ -4,6 +4,9 @@
  * Manages JWT auth token from localStorage automatically.
  */
 
+import { DemoStore } from "./demo";
+export { DemoStore } from "./demo";
+
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
 
 /**
@@ -300,17 +303,28 @@ export const authApi = {
     return res.json();
   },
 
-  logout: (): Promise<void> =>
-    apiFetch("/auth/logout", { method: "POST" }),
+  logout: (): Promise<void> => {
+    if (DemoStore.isEnabled()) {
+      DemoStore.disable();
+      return Promise.resolve();
+    }
+    return apiFetch("/auth/logout", { method: "POST" });
+  },
 };
 
 // ─── Documents API ────────────────────────────────────────
 
 export const documentsApi = {
-  list: (page = 1, limit = 20): Promise<Document[]> =>
-    apiFetch(`/documents?page=${page}&limit=${limit}`),
+  list: (page = 1, limit = 20): Promise<Document[]> => {
+    if (DemoStore.isEnabled()) {
+      const start = (page - 1) * limit;
+      return Promise.resolve(DemoStore.listDocuments().slice(start, start + limit));
+    }
+    return apiFetch(`/documents?page=${page}&limit=${limit}`);
+  },
 
   listAll: async (): Promise<Document[]> => {
+    if (DemoStore.isEnabled()) return DemoStore.listDocuments();
     const all: Document[] = [];
     for (let page = 1; page <= 50; page++) {
       const batch = await documentsApi.list(page, 100);
@@ -320,10 +334,13 @@ export const documentsApi = {
     return all;
   },
 
-  get: (id: number): Promise<Document> =>
-    apiFetch(`/documents/${id}`),
+  get: (id: number): Promise<Document> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.getDocument(id));
+    return apiFetch(`/documents/${id}`);
+  },
 
   upload: (file: File): Promise<Document> => {
+    if (DemoStore.isEnabled()) return DemoStore.uploadDocument(file);
     const form = new FormData();
     form.append("file", file);
     return apiFetch("/documents/upload", {
@@ -332,26 +349,38 @@ export const documentsApi = {
     });
   },
 
-  delete: (id: number): Promise<{ status: string; message: string }> =>
-    apiFetch(`/documents/${id}`, { method: "DELETE" }),
+  delete: (id: number): Promise<{ status: string; message: string }> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.deleteDocument(id));
+    return apiFetch(`/documents/${id}`, { method: "DELETE" });
+  },
 
-  search: (id: number, query: string, limit = 5): Promise<Array<{ score: number; text: string; page_number: number }>> =>
-    apiFetch(`/documents/${id}/search?query=${encodeURIComponent(query)}&top_k=${limit}`),
+  search: (id: number, query: string, limit = 5): Promise<Array<{ score: number; text: string; page_number: number }>> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.searchDocument(id, query, limit));
+    return apiFetch(`/documents/${id}/search?query=${encodeURIComponent(query)}&top_k=${limit}`);
+  },
 
-  chat: (id: number, message: string, history: Array<{ role: string; content: string }>): Promise<{ answer: string; citations: Array<{ text: string; page_number: number }> }> =>
-    apiFetch(`/documents/${id}/chat`, {
+  chat: (id: number, message: string, history: Array<{ role: string; content: string }>): Promise<{ answer: string; citations: Array<{ text: string; page_number: number }> }> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.chatDocument(id, message));
+    return apiFetch(`/documents/${id}/chat`, {
       method: "POST",
       body: JSON.stringify({ message, history }),
-    }),
+    });
+  },
 };
 
 // ─── Frameworks API ───────────────────────────────────────
 
 export const frameworksApi = {
-  list: (page = 1, limit = 20): Promise<Framework[]> =>
-    apiFetch(`/frameworks?page=${page}&limit=${limit}`),
+  list: (page = 1, limit = 20): Promise<Framework[]> => {
+    if (DemoStore.isEnabled()) {
+      const start = (page - 1) * limit;
+      return Promise.resolve(DemoStore.listFrameworks().slice(start, start + limit));
+    }
+    return apiFetch(`/frameworks?page=${page}&limit=${limit}`);
+  },
 
   listAll: async (): Promise<Framework[]> => {
+    if (DemoStore.isEnabled()) return DemoStore.listFrameworks();
     const all: Framework[] = [];
     for (let page = 1; page <= 50; page++) {
       const batch = await frameworksApi.list(page, 100);
@@ -365,69 +394,108 @@ export const frameworksApi = {
     name: string;
     description: string;
     rules: ComplianceRule[];
-  }): Promise<Framework> =>
-    apiFetch("/frameworks", { method: "POST", body: JSON.stringify(data) }),
+  }): Promise<Framework> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.createFramework(data));
+    return apiFetch("/frameworks", { method: "POST", body: JSON.stringify(data) });
+  },
 
   update: (id: number, data: {
     name?: string;
     description?: string;
     rules?: ComplianceRule[];
-  }): Promise<Framework> =>
-    apiFetch(`/frameworks/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  }): Promise<Framework> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.updateFramework(id, data));
+    return apiFetch(`/frameworks/${id}`, { method: "PUT", body: JSON.stringify(data) });
+  },
 
-  delete: (id: number): Promise<{ status: string; message: string }> =>
-    apiFetch(`/frameworks/${id}`, { method: "DELETE" }),
+  delete: (id: number): Promise<{ status: string; message: string }> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.deleteFramework(id));
+    return apiFetch(`/frameworks/${id}`, { method: "DELETE" });
+  },
 };
 
 // ─── Audits API ───────────────────────────────────────────
 
 export const auditsApi = {
-  run: (document_id: number, framework_id: number): Promise<AuditJob> =>
-    apiFetch("/audits/run", {
+  run: (document_id: number, framework_id: number): Promise<AuditJob> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.runAudit(document_id, framework_id));
+    return apiFetch("/audits/run", {
       method: "POST",
       body: JSON.stringify({ document_id, framework_id }),
-    }),
+    });
+  },
 
-  runBatch: (document_ids: number[], framework_id: number): Promise<AuditJob[]> =>
-    apiFetch("/audits/batch", {
+  runBatch: (document_ids: number[], framework_id: number): Promise<AuditJob[]> => {
+    if (DemoStore.isEnabled()) {
+      return Promise.resolve(document_ids.map((docId) => DemoStore.runAudit(docId, framework_id)));
+    }
+    return apiFetch("/audits/batch", {
       method: "POST",
       body: JSON.stringify({ document_ids, framework_id }),
-    }),
+    });
+  },
 
-  get: (id: number): Promise<AuditJob> =>
-    apiFetch(`/audits/${id}`),
+  get: (id: number): Promise<AuditJob> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.getAudit(id));
+    return apiFetch(`/audits/${id}`);
+  },
 
-  list: (): Promise<AuditJob[]> =>
-    apiFetch("/audits"),
+  list: (): Promise<AuditJob[]> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.listAudits());
+    return apiFetch("/audits");
+  },
 
-  findings: (id: number): Promise<AuditFinding[]> =>
-    apiFetch(`/audits/${id}/findings`),
+  findings: (id: number): Promise<AuditFinding[]> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.getFindings(id));
+    return apiFetch(`/audits/${id}/findings`);
+  },
 
   overrideFinding: (
     jobId: number,
     findingId: number,
     status: string,
     explanation: string
-  ): Promise<any> =>
-    apiFetch(`/audits/${jobId}/findings/${findingId}/override`, {
+  ): Promise<any> => {
+    if (DemoStore.isEnabled()) {
+      return Promise.resolve(DemoStore.overrideFinding(jobId, findingId, status, explanation));
+    }
+    return apiFetch(`/audits/${jobId}/findings/${findingId}/override`, {
       method: "POST",
       body: JSON.stringify({ status, explanation }),
-    }),
+    });
+  },
 
-  compare: (jobA: number, jobB: number): Promise<any> =>
-    apiFetch(`/audits/compare?job_a=${jobA}&job_b=${jobB}`),
+  compare: (jobA: number, jobB: number): Promise<any> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.compareAudits(jobA, jobB));
+    return apiFetch(`/audits/compare?job_a=${jobA}&job_b=${jobB}`);
+  },
 
-  downloadPdf: (jobId: number): Promise<void> =>
-    apiDownload(`/audits/${jobId}/pdf`, `aegispact-scorecard-${jobId}.pdf`),
+  downloadPdf: (jobId: number): Promise<void> => {
+    if (DemoStore.isEnabled()) {
+      DemoStore.downloadPdf(jobId);
+      return Promise.resolve();
+    }
+    return apiDownload(`/audits/${jobId}/pdf`, `aegispact-scorecard-${jobId}.pdf`);
+  },
 
-  downloadComparisonPdf: (jobA: number, jobB: number): Promise<void> =>
-    apiDownload(
+  downloadComparisonPdf: (jobA: number, jobB: number): Promise<void> => {
+    if (DemoStore.isEnabled()) {
+      DemoStore.downloadComparisonPdf(jobA, jobB);
+      return Promise.resolve();
+    }
+    return apiDownload(
       `/audits/compare/pdf?id_a=${jobA}&id_b=${jobB}`,
       `aegispact-comparison-${jobA}-to-${jobB}.pdf`
-    ),
+    );
+  },
 
-  downloadCsv: (): Promise<void> =>
-    apiDownload("/audits/export", "aegispact-compliance-logs.csv"),
+  downloadCsv: (): Promise<void> => {
+    if (DemoStore.isEnabled()) {
+      DemoStore.downloadCsv();
+      return Promise.resolve();
+    }
+    return apiDownload("/audits/export", "aegispact-compliance-logs.csv");
+  },
 
   /**
    * Streams SSE audit progress using authenticated fetch + ReadableStream
@@ -439,6 +507,31 @@ export const auditsApi = {
     onDone?: () => void,
     onError?: () => void
   ): { close: () => void } => {
+    if (DemoStore.isEnabled()) {
+      let cancelled = false;
+      const timers: ReturnType<typeof setTimeout>[] = [];
+      const steps = [
+        { step: 1, total: 4, message: "Parsing document layout & tables...", status: "PROCESSING", done: false },
+        { step: 2, total: 4, message: "Running Hybrid BM25 + Dense vector retrieval...", status: "PROCESSING", done: false },
+        { step: 3, total: 4, message: "Evaluating compliance policy rules...", status: "PROCESSING", done: false },
+        { step: 4, total: 4, message: "Audit completed with Ragas metrics.", status: "COMPLETED", done: true },
+      ];
+      steps.forEach((payload, idx) => {
+        const t = setTimeout(() => {
+          if (cancelled) return;
+          onMessage(payload);
+          if (payload.done) onDone?.();
+        }, (idx + 1) * 250);
+        timers.push(t);
+      });
+      return {
+        close: () => {
+          cancelled = true;
+          timers.forEach((t) => clearTimeout(t));
+        },
+      };
+    }
+
     const controller = new AbortController();
 
     (async () => {
@@ -515,8 +608,17 @@ export const auditsApi = {
 // ─── Health ───────────────────────────────────────────────
 
 export const healthApi = {
-  check: (): Promise<{ status: string; version: string; service: string; timestamp: string }> =>
-    apiFetch("/health"),
+  check: (): Promise<{ status: string; version: string; service: string; timestamp: string }> => {
+    if (DemoStore.isEnabled()) {
+      return Promise.resolve({
+        status: "healthy",
+        version: "1.0.0-demo",
+        service: "AegisPact.AI Demo",
+        timestamp: new Date().toISOString(),
+      });
+    }
+    return apiFetch("/health");
+  },
 };
 
 // ─── Scheduler API ─────────────────────────────────────────
@@ -531,15 +633,21 @@ export interface AuditSchedule {
 }
 
 export const schedulesApi = {
-  list: (): Promise<AuditSchedule[]> =>
-    apiFetch("/schedules"),
+  list: (): Promise<AuditSchedule[]> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.listSchedules());
+    return apiFetch("/schedules");
+  },
 
-  create: (data: { document_id: number; framework_id: number; cron_expression: string }): Promise<AuditSchedule> =>
-    apiFetch("/schedules", {
+  create: (data: { document_id: number; framework_id: number; cron_expression: string }): Promise<AuditSchedule> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.createSchedule(data));
+    return apiFetch("/schedules", {
       method: "POST",
       body: JSON.stringify(data),
-    }),
+    });
+  },
 
-  delete: (id: number): Promise<{ status: string; message: string }> =>
-    apiFetch(`/schedules/${id}`, { method: "DELETE" }),
+  delete: (id: number): Promise<{ status: string; message: string }> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.deleteSchedule(id));
+    return apiFetch(`/schedules/${id}`, { method: "DELETE" });
+  },
 };

@@ -81,7 +81,10 @@ async def test_polish_and_security():
     # Run tests using ASGI transport or local httpx client against the app instance
     from app.main import app
     
-    async with httpx.AsyncClient(app=app, base_url="http://test") as client:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
         # 1. Test Login & HttpOnly cookie issuance
         print("Testing POST /api/v1/auth/token...")
         login_res = await client.post(

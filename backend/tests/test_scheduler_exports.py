@@ -93,18 +93,22 @@ async def test_scheduler_and_exports():
         job_b_id = job_b.id
 
     from app.main import app
-    async with httpx.AsyncClient(app=app, base_url="http://testserver") as client:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
         # Generate OAuth Token
         # Since hashed_password is mock, we can override dependency or mock auth checks
         # Let's bypass OAuth for test requests using mock authorization headers
         # We can construct a JWT token for the user manually
         from jose import jwt
-        from datetime import datetime, timedelta
+        from datetime import timedelta
+        from app.time_utils import utc_now
         token_payload = {
             "sub": "scheduler_auditor@aegispact.ai",
             "user_id": user.id,
             "type": "access",
-            "exp": datetime.utcnow() + timedelta(hours=1)
+            "exp": utc_now() + timedelta(hours=1)
         }
         token = jwt.encode(token_payload, "ci_test_secret_key_12345", algorithm="HS256")
         headers = {"Authorization": f"Bearer {token}"}
@@ -175,8 +179,9 @@ async def test_scheduler_and_exports():
 
         # 5. Test calculate_next_run and loop trigger
         from app.main import calculate_next_run
+        from app.time_utils import utc_now
         next_run = calculate_next_run("hourly")
-        assert next_run > datetime.utcnow()
+        assert next_run > utc_now()
         print("SUCCESS: Next run calculation verified.")
 
         print("Testing DELETE /api/v1/schedules/{id}...")

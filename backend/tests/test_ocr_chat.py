@@ -118,7 +118,10 @@ async def test_ocr_and_chat():
 
     # 2. Verify Conversational RAG Chat Endpoint
     from app.main import app
-    async with httpx.AsyncClient(app=app, base_url="http://testserver") as client:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
         # Login
         login_res = await client.post(
             "/api/v1/auth/token",

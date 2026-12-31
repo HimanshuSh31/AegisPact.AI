@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from app.time_utils import utc_now
 
 _CRON_ALIASES = {
     "hourly": "0 * * * *",
@@ -75,7 +76,7 @@ def _parse_cron_expression(
 
 def calculate_next_run(cron_expression: str) -> datetime:
     minutes, hours, doms, months, dows, dom_restricted, dow_restricted = _parse_cron_expression(cron_expression)
-    candidate = datetime.utcnow().replace(second=0, microsecond=0) + timedelta(minutes=1)
+    candidate = utc_now().replace(second=0, microsecond=0) + timedelta(minutes=1)
     # Search up to 4 years ahead (covers leap year Feb 29)
     for _ in range(1466 * 24 * 60):
         cron_dow = (candidate.weekday() + 1) % 7

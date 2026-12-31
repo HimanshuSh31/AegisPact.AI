@@ -4,6 +4,7 @@ from enum import Enum
 from typing import List, Optional, Dict, Any
 from pydantic import field_validator
 from sqlmodel import SQLModel, Field, Relationship, JSON, Column
+from app.time_utils import utc_now
 
 # Status Enums
 class JobStatus(str, Enum):
@@ -28,7 +29,7 @@ class Severity(str, Enum):
 class Organization(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = Field(index=True, unique=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
 
     # Relationships
     users: List["User"] = Relationship(back_populates="organization")
@@ -42,7 +43,7 @@ class User(SQLModel, table=True):
     is_active: bool = Field(default=True)
     is_admin: bool = Field(default=False)
     organization_id: int = Field(foreign_key="organization.id", index=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
 
     # Relationships
     organization: Organization = Relationship(back_populates="users")
@@ -57,7 +58,7 @@ class Document(SQLModel, table=True):
     size_bytes: int
     organization_id: int = Field(foreign_key="organization.id", index=True)
     uploader_id: int = Field(foreign_key="user.id", index=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
     status: JobStatus = Field(default=JobStatus.PENDING)
     
     # Store parsed JSON layout maps and extracted tables
@@ -75,7 +76,7 @@ class ComplianceFramework(SQLModel, table=True):
     name: str = Field(index=True)
     description: str
     organization_id: Optional[int] = Field(default=None, foreign_key="organization.id", index=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
     
     # Store the set of audit criteria rules/controls
     # Structure: [{"rule_id": "GDPR-Art6", "title": "Lawfulness of processing", "description": "Verify that consent or legitimate interest is explicitly outlined."}]
@@ -91,7 +92,7 @@ class AuditJob(SQLModel, table=True):
     framework_id: int = Field(foreign_key="compliance_framework.id", index=True)
     status: JobStatus = Field(default=JobStatus.PENDING)
     score: float = Field(default=0.0)  # Compliance Score (0-100%)
-    started_at: datetime = Field(default_factory=datetime.utcnow)
+    started_at: datetime = Field(default_factory=utc_now)
     completed_at: Optional[datetime] = Field(default=None)
     run_by_id: int = Field(foreign_key="user.id", index=True)
     
@@ -137,6 +138,28 @@ def _validate_rules_list(rules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return rules
 
 
+def _normalize_email(v: str) -> str:
+    v = v.strip().lower()
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v):
+        raise ValueError("Invalid email address format.")
+    return v
+
+
+def _validate_password_strength(v: str) -> str:
+    if len(v) < 8:
+        raise ValueError("Password must be at least 8 characters long.")
+    if len(v) > 128:
+        raise ValueError("Password must not exceed 128 characters.")
+    return v
+
+
+def _strip_non_empty(v: str) -> str:
+    v = v.strip()
+    if not v:
+        raise ValueError("Field cannot be empty.")
+    return v
+
+
 class UserCreate(SQLModel):
     email: str
     password: str
@@ -146,27 +169,45 @@ class UserCreate(SQLModel):
     @field_validator("email")
     @classmethod
     def _validate_email(cls, v: str) -> str:
-        v = v.strip().lower()
-        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v):
-            raise ValueError("Invalid email address format.")
-        return v
+        return _normalize_email(v)
 
     @field_validator("password")
     @classmethod
     def _validate_password(cls, v: str) -> str:
-        if len(v) < 8:
-            raise ValueError("Password must be at least 8 characters long.")
-        if len(v) > 128:
-            raise ValueError("Password must not exceed 128 characters.")
-        return v
+        return _validate_password_strength(v)
 
     @field_validator("full_name", "organization_name")
     @classmethod
     def _validate_non_empty(cls, v: str) -> str:
-        v = v.strip()
-        if not v:
-            raise ValueError("Field cannot be empty.")
-        return v
+        return _strip_non_empty(v)
+
+
+class TeamMemberCreate(SQLModel):
+    email: str
+    password: str
+    full_name: str
+    is_admin: bool = False
+
+    @field_validator("email")
+    @classmethod
+    def _validate_email(cls, v: str) -> str:
+        return _normalize_email(v)
+
+    @field_validator("password")
+    @classmethod
+    def _validate_password(cls, v: str) -> str:
+        return _validate_password_strength(v)
+
+    @field_validator("full_name")
+    @classmethod
+    def _validate_non_empty(cls, v: str) -> str:
+        return _strip_non_empty(v)
+
+
+class TeamMemberUpdate(SQLModel):
+    is_active: Optional[bool] = None
+    is_admin: Optional[bool] = None
+
 
 class UserLogin(SQLModel):
     email: str
@@ -186,6 +227,7 @@ class UserRead(SQLModel):
     full_name: str
     organization_id: int
     is_admin: bool
+    is_active: bool = True
 
 class OrganizationRead(SQLModel):
     id: int
@@ -236,8 +278,8 @@ class AuditSchedule(SQLModel, table=True):
     document_id: int = Field(foreign_key="document.id", index=True)
     framework_id: int = Field(foreign_key="compliance_framework.id", index=True)
     cron_expression: str = Field(default="0 0 * * *")  # cron scheduler string
-    next_run_at: datetime = Field(default_factory=datetime.utcnow)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    next_run_at: datetime = Field(default_factory=utc_now)
+    created_at: datetime = Field(default_factory=utc_now)
 
 
 class AuditScheduleCreate(SQLModel):

@@ -2,12 +2,12 @@
 
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { Shield, Eye, EyeOff, LogIn, UserPlus, Loader2 } from "lucide-react";
+import { Shield, Eye, EyeOff, LogIn, UserPlus, Loader2, Sparkles } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 
 export default function LoginPage() {
   const router = useRouter();
-  const { login, register, error, clearError, isLoading, isAuthenticated } = useAuth();
+  const { login, register, enterDemo, error, clearError, isLoading, isAuthenticated } = useAuth();
 
   useEffect(() => {
     if (!isLoading && isAuthenticated) {
@@ -104,10 +104,12 @@ export default function LoginPage() {
             {mode === "register" && (
               <>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-400 mb-1.5">Full Name</label>
+                  <label htmlFor="register-full-name" className="block text-xs font-semibold text-slate-400 mb-1.5">Full Name</label>
                   <input
+                    id="register-full-name"
                     name="full_name"
                     type="text"
+                    autoComplete="name"
                     required
                     value={form.full_name}
                     onChange={handleChange}
@@ -116,10 +118,12 @@ export default function LoginPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-400 mb-1.5">Organization Name</label>
+                  <label htmlFor="register-org-name" className="block text-xs font-semibold text-slate-400 mb-1.5">Organization Name</label>
                   <input
+                    id="register-org-name"
                     name="organization_name"
                     type="text"
+                    autoComplete="organization"
                     required
                     value={form.organization_name}
                     onChange={handleChange}
@@ -131,10 +135,12 @@ export default function LoginPage() {
             )}
 
             <div>
-              <label className="block text-xs font-semibold text-slate-400 mb-1.5">Email Address</label>
+              <label htmlFor="auth-email" className="block text-xs font-semibold text-slate-400 mb-1.5">Email Address</label>
               <input
+                id="auth-email"
                 name="email"
                 type="email"
+                autoComplete="email"
                 required
                 value={form.email}
                 onChange={handleChange}
@@ -144,11 +150,13 @@ export default function LoginPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-400 mb-1.5">Password</label>
+              <label htmlFor="auth-password" className="block text-xs font-semibold text-slate-400 mb-1.5">Password</label>
               <div className="relative">
                 <input
+                  id="auth-password"
                   name="password"
                   type={showPassword ? "text" : "password"}
+                  autoComplete={mode === "login" ? "current-password" : "new-password"}
                   required
                   minLength={mode === "register" ? 8 : undefined}
                   value={form.password}
@@ -158,6 +166,7 @@ export default function LoginPage() {
                 />
                 <button
                   type="button"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
                   onClick={() => setShowPassword(!showPassword)}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
                 >
@@ -168,7 +177,12 @@ export default function LoginPage() {
 
             {error && (
               <div className="rounded-lg border border-rose-900/40 bg-rose-950/30 px-4 py-3 text-sm text-rose-400">
-                {error}
+                <p>{error}</p>
+                {(error.toLowerCase().includes("fetch") || error.toLowerCase().includes("network")) && (
+                  <p className="mt-1.5 text-xs text-slate-300">
+                    Backend server unavailable? You can explore the full UI below in Interactive Demo Mode.
+                  </p>
+                )}
               </div>
             )}
 
@@ -184,6 +198,21 @@ export default function LoginPage() {
               )}
             </button>
           </form>
+
+          <div className="relative my-5 flex items-center">
+            <div className="flex-grow border-t border-slate-800" />
+            <span className="mx-3 text-[11px] font-medium uppercase tracking-wider text-slate-500">or</span>
+            <div className="flex-grow border-t border-slate-800" />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => { enterDemo(); router.push("/"); }}
+            className="w-full flex items-center justify-center gap-2 rounded-lg border border-indigo-500/40 bg-indigo-950/30 px-4 py-2.5 text-sm font-semibold text-indigo-300 hover:bg-indigo-900/40 hover:text-white transition-all"
+          >
+            <Sparkles className="h-4 w-4 text-indigo-400" />
+            Explore Interactive Demo (No Backend Required)
+          </button>
 
           <p className="mt-6 text-center text-xs text-slate-500">
             Enterprise legal compliance powered by Hybrid RAG + Ragas MLOps

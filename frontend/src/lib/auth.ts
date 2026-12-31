@@ -1,13 +1,14 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { authApi, TokenStore, type User } from "./api";
+import { authApi, DemoStore, TokenStore, type User } from "./api";
 
 interface AuthState {
   user: User | null;
   token: string | null;
   isLoading: boolean;
   isAuthenticated: boolean;
+  isDemo: boolean;
 }
 
 interface UseAuth extends AuthState {
@@ -18,6 +19,7 @@ interface UseAuth extends AuthState {
     full_name: string;
     organization_name: string;
   }) => Promise<void>;
+  enterDemo: () => void;
   logout: () => void;
   error: string | null;
   clearError: () => void;
@@ -29,30 +31,58 @@ export function useAuth(): UseAuth {
     token: null,
     isLoading: true,
     isAuthenticated: false,
+    isDemo: false,
   });
   const [error, setError] = useState<string | null>(null);
 
-  // Restore session from localStorage on mount & listen for token clears
+  // Restore session from localStorage (JWT or Demo Mode) & listen for token clears
   useEffect(() => {
-    const token = TokenStore.get();
-    if (token) {
+    if (DemoStore.isEnabled()) {
       setState({
         user: null,
-        token,
+        token: "demo-mode",
         isLoading: false,
         isAuthenticated: true,
+        isDemo: true,
       });
     } else {
-      setState((s) => ({ ...s, isLoading: false }));
+      const token = TokenStore.get();
+      if (token) {
+        setState({
+          user: null,
+          token,
+          isLoading: false,
+          isAuthenticated: true,
+          isDemo: false,
+        });
+      } else {
+        setState((s) => ({ ...s, isLoading: false }));
+      }
     }
 
     return TokenStore.onCleared(() => {
-      setState({ user: null, token: null, isLoading: false, isAuthenticated: false });
+      if (!DemoStore.isEnabled()) {
+        setState({ user: null, token: null, isLoading: false, isAuthenticated: false, isDemo: false });
+      }
+    });
+  }, []);
+
+  const enterDemo = useCallback(() => {
+    setError(null);
+    TokenStore.clear();
+    DemoStore.enable();
+    setState({
+      user: null,
+      token: "demo-mode",
+      isLoading: false,
+      isAuthenticated: true,
+      isDemo: true,
     });
   }, []);
 
   const login = useCallback(async (email: string, password: string) => {
     setError(null);
+    DemoStore.disable();
     try {
       const tokenRes = await authApi.login(email, password);
       TokenStore.set(tokenRes.access_token);
@@ -61,6 +91,7 @@ export function useAuth(): UseAuth {
         token: tokenRes.access_token,
         isLoading: false,
         isAuthenticated: true,
+        isDemo: false,
       });
     } catch (err: any) {
       setError(err?.message || "Login failed. Check your credentials.");
@@ -76,6 +107,7 @@ export function useAuth(): UseAuth {
       organization_name: string;
     }) => {
       setError(null);
+      DemoStore.disable();
       try {
         await authApi.register(data);
         // Auto-login after successful registration
@@ -89,12 +121,16 @@ export function useAuth(): UseAuth {
   );
 
   const logout = useCallback(() => {
-    authApi.logout().catch(() => {}); // Clear backend cookie
+    if (DemoStore.isEnabled()) {
+      DemoStore.disable();
+    } else {
+      authApi.logout().catch(() => {}); // Clear backend cookie
+    }
     TokenStore.clear();
-    setState({ user: null, token: null, isLoading: false, isAuthenticated: false });
+    setState({ user: null, token: null, isLoading: false, isAuthenticated: false, isDemo: false });
   }, []);
 
   const clearError = useCallback(() => setError(null), []);
 
-  return { ...state, login, register, logout, error, clearError };
+  return { ...state, login, register, enterDemo, logout, error, clearError };
 }

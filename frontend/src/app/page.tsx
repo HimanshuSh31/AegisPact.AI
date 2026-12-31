@@ -15,7 +15,7 @@ import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
 import { StatCardSkeleton, DocumentRowSkeleton, TableRowSkeleton } from "@/lib/skeletons";
 import {
-  documentsApi, frameworksApi, auditsApi, healthApi, parseUtcDate,
+  DemoStore, documentsApi, frameworksApi, auditsApi, healthApi, parseUtcDate,
   type Document, type Framework, type AuditJob
 } from "@/lib/api";
 
@@ -198,7 +198,7 @@ function ProgressStream({
 
 export default function Dashboard() {
   const router = useRouter();
-  const { isAuthenticated, isLoading: authLoading, logout } = useAuth();
+  const { isAuthenticated, isDemo, isLoading: authLoading, logout } = useAuth();
   const { success: toastSuccess, error: toastError, info: toastInfo } = useToast();
 
   const [currentView, setCurrentView] = useState<"dashboard" | "contracts" | "frameworks" | "ragas">("dashboard");
@@ -409,6 +409,8 @@ export default function Dashboard() {
           </div>
           {/* Close button — mobile only */}
           <button
+            type="button"
+            aria-label="Close navigation menu"
             onClick={() => setSidebarOpen(false)}
             className="lg:hidden text-slate-500 hover:text-white p-1"
           >
@@ -446,20 +448,23 @@ export default function Dashboard() {
             </div>
             <p className="text-[10px] text-slate-400">API Status</p>
             <p className={`text-sm font-bold mt-0.5 ${
-              apiStatus === "online"
-                ? "text-emerald-400"
-                : apiStatus === "degraded"
-                  ? "text-amber-400"
-                  : "text-rose-400"
+              isDemo
+                ? "text-indigo-400"
+                : apiStatus === "online"
+                  ? "text-emerald-400"
+                  : apiStatus === "degraded"
+                    ? "text-amber-400"
+                    : "text-rose-400"
             }`}>
-              {apiStatus === "online" ? "● Online" : apiStatus === "degraded" ? "● Degraded" : "● Offline"}
+              {isDemo ? "● Demo Mode" : apiStatus === "online" ? "● Online" : apiStatus === "degraded" ? "● Degraded" : "● Offline"}
             </p>
           </div>
           <button
+            type="button"
             onClick={() => { logout(); router.push("/login"); }}
             className="flex w-full items-center gap-2 rounded-lg px-3.5 py-2.5 text-sm text-slate-500 hover:text-rose-400 hover:bg-rose-950/20 transition-all"
           >
-            <LogOut className="h-4 w-4" /> Sign Out
+            <LogOut className="h-4 w-4" /> {isDemo ? "Exit Demo" : "Sign Out"}
           </button>
         </div>
       </aside>
@@ -472,6 +477,8 @@ export default function Dashboard() {
           <div className="flex items-center gap-3">
             {/* Hamburger — mobile only */}
             <button
+              type="button"
+              aria-label="Open navigation menu"
               onClick={() => setSidebarOpen(true)}
               className="lg:hidden p-2 rounded-lg border border-slate-800 text-slate-400 hover:text-white transition-all"
             >
@@ -530,15 +537,48 @@ export default function Dashboard() {
             >
               <Download className="h-4 w-4" /> Export CSV
             </button>
-            <button onClick={loadData} className="p-2 rounded-lg border border-slate-800 text-slate-400 hover:text-white hover:border-slate-700 transition-all">
+            <button type="button" aria-label="Refresh workspace data" onClick={loadData} className="p-2 rounded-lg border border-slate-800 text-slate-400 hover:text-white hover:border-slate-700 transition-all">
               <RefreshCw className="h-4 w-4" />
             </button>
-            <div className="hidden sm:flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/40 px-3.5 py-1.5 text-xs text-slate-300">
-              <UserCheck className="h-4 w-4 text-emerald-500" />
-              Authenticated
+            <div className={`hidden sm:flex items-center gap-2 rounded-lg border px-3.5 py-1.5 text-xs ${
+              isDemo
+                ? "border-indigo-500/40 bg-indigo-950/40 text-indigo-200"
+                : "border-slate-800 bg-slate-900/40 text-slate-300"
+            }`}>
+              <UserCheck className={`h-4 w-4 ${isDemo ? "text-indigo-400" : "text-emerald-500"}`} />
+              {isDemo ? "Demo Mode" : "Authenticated"}
             </div>
           </div>
         </header>
+
+        {isDemo && (
+          <div className="border-b border-indigo-900/40 bg-indigo-950/30 px-4 sm:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <p className="text-indigo-200">
+              <span className="font-semibold text-indigo-300">Interactive Demo Mode:</span>{" "}
+              Exploring simulated contracts, audits, search &amp; chat locally in your browser (no live backend connected).
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  DemoStore.reset();
+                  loadData();
+                  toastInfo("Demo reset", "Sample contracts and audits restored.");
+                }}
+                className="rounded-md border border-indigo-700/50 bg-indigo-950/60 px-2.5 py-1 font-medium text-indigo-200 hover:bg-indigo-900/60 transition-colors"
+              >
+                Reset Demo Data
+              </button>
+              <button
+                type="button"
+                onClick={() => { logout(); router.push("/login"); }}
+                className="rounded-md border border-slate-700 bg-slate-900/70 px-2.5 py-1 font-medium text-slate-300 hover:text-white transition-colors"
+              >
+                Sign In / Exit
+              </button>
+            </div>
+          </div>
+        )}
 
 
         {/* Content */}
@@ -630,8 +670,9 @@ export default function Dashboard() {
                       </div>
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-400 mb-2">2. Policy Framework</label>
+                      <label htmlFor="framework-select" className="block text-xs font-semibold text-slate-400 mb-2">2. Policy Framework</label>
                       <select
+                        id="framework-select"
                         value={selectedFwId}
                         onChange={(e) => setSelectedFwId(e.target.value === "" ? "" : Number(e.target.value))}
                         className="w-full rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"

@@ -1,0 +1,742 @@
+/**
+ * AegisPact.AI — Client-Side Interactive Demo Store
+ * Powers the live static GitHub Pages deployment when no backend API is connected.
+ */
+
+import type {
+  AuditFinding,
+  AuditJob,
+  AuditSchedule,
+  Document,
+  Framework,
+  User,
+} from "./api";
+
+const DEMO_FLAG_KEY = "aegispact_demo_mode";
+const DEMO_STATE_KEY = "aegispact_demo_state_v1";
+
+interface DemoChunk {
+  page_number: number;
+  text: string;
+}
+
+interface DemoState {
+  user: User;
+  documents: Document[];
+  frameworks: Framework[];
+  jobs: AuditJob[];
+  findingsByJob: Record<number, AuditFinding[]>;
+  schedules: AuditSchedule[];
+  chunksByDoc: Record<number, DemoChunk[]>;
+  nextId: number;
+}
+
+function buildInitialState(): DemoState {
+  return {
+    user: {
+      id: 1,
+      email: "demo@aegispact.ai",
+      full_name: "Demo Legal Auditor",
+      organization_id: 1,
+      is_admin: true,
+    },
+    documents: [
+      {
+        id: 1,
+        name: "Acme_Master_SaaS_Agreement_v1.pdf",
+        file_type: ".pdf",
+        size_bytes: 412890,
+        status: "COMPLETED",
+        created_at: "2026-12-28T09:30:00Z",
+        organization_id: 1,
+        uploader_id: 1,
+      },
+      {
+        id: 2,
+        name: "Acme_Master_SaaS_Agreement_v2.pdf",
+        file_type: ".pdf",
+        size_bytes: 428150,
+        status: "COMPLETED",
+        created_at: "2026-12-30T14:15:00Z",
+        organization_id: 1,
+        uploader_id: 1,
+      },
+      {
+        id: 3,
+        name: "EU_Subprocessor_DPA_Addendum.docx",
+        file_type: ".docx",
+        size_bytes: 194220,
+        status: "COMPLETED",
+        created_at: "2026-12-31T08:00:00Z",
+        organization_id: 1,
+        uploader_id: 1,
+      },
+    ],
+    frameworks: [
+      {
+        id: 1,
+        name: "SOC 2 & Enterprise SaaS Security",
+        description: "Baseline vendor security, encryption, SLA, and breach notification controls.",
+        rules: [
+          {
+            rule_id: "SOC2-ENC-01",
+            title: "Encryption at Rest & In Transit",
+            description: "Customer data must be encrypted at rest using AES-256 and in transit using TLS 1.2+.",
+            severity: "HIGH",
+          },
+          {
+            rule_id: "SOC2-INC-02",
+            title: "Security Incident Notification Window",
+            description: "Vendor must notify Customer within 48 hours of confirming a security breach.",
+            severity: "HIGH",
+          },
+          {
+            rule_id: "SOC2-SLA-03",
+            title: "Production Uptime Commitment",
+            description: "Service availability SLA must guarantee at least 99.9% monthly uptime with service credits.",
+            severity: "MEDIUM",
+          },
+          {
+            rule_id: "SOC2-SUB-04",
+            title: "Physical Media Destruction Clause",
+            description: "Legacy magnetic tape disposal requirements if Vendor operates customer-managed hardware.",
+            severity: "LOW",
+          },
+        ],
+      },
+      {
+        id: 2,
+        name: "GDPR Data Processing Addendum",
+        description: "EU controller-processor obligations under Articles 28, 32, and Chapter V.",
+        rules: [
+          {
+            rule_id: "GDPR-ART28-01",
+            title: "Subprocessor Prior Written Notice",
+            description: "Processor must give at least 30 days prior notice before engaging new subprocessors.",
+            severity: "HIGH",
+          },
+          {
+            rule_id: "GDPR-XFER-02",
+            title: "EU Standard Contractual Clauses",
+            description: "Cross-border transfers outside the EEA must incorporate 2021 EU SCCs.",
+            severity: "HIGH",
+          },
+          {
+            rule_id: "GDPR-DEL-03",
+            title: "Post-Termination Data Return & Deletion",
+            description: "All personal data must be returned or securely purged within 30 days after termination.",
+            severity: "MEDIUM",
+          },
+        ],
+      },
+    ],
+    jobs: [
+      {
+        id: 101,
+        document_id: 1,
+        framework_id: 1,
+        status: "COMPLETED",
+        score: 33.3,
+        started_at: "2026-12-28T09:32:00Z",
+        completed_at: "2026-12-28T09:32:42Z",
+        run_by_id: 1,
+        eval_result: {
+          faithfulness: 0.91,
+          answer_relevance: 0.88,
+          context_recall: 0.86,
+        },
+      },
+      {
+        id: 102,
+        document_id: 2,
+        framework_id: 1,
+        status: "COMPLETED",
+        score: 100.0,
+        started_at: "2026-12-30T14:16:10Z",
+        completed_at: "2026-12-30T14:16:48Z",
+        run_by_id: 1,
+        eval_result: {
+          faithfulness: 0.96,
+          answer_relevance: 0.94,
+          context_recall: 0.93,
+        },
+      },
+      {
+        id: 103,
+        document_id: 3,
+        framework_id: 2,
+        status: "COMPLETED",
+        score: 66.7,
+        started_at: "2026-12-31T08:05:00Z",
+        completed_at: "2026-12-31T08:05:31Z",
+        run_by_id: 1,
+        eval_result: {
+          faithfulness: 0.93,
+          answer_relevance: 0.9,
+          context_recall: 0.89,
+        },
+      },
+    ],
+    findingsByJob: {
+      101: [
+        {
+          id: 1001,
+          audit_job_id: 101,
+          rule_id: "SOC2-ENC-01",
+          rule_title: "Encryption at Rest & In Transit",
+          verdict: "COMPLIANT",
+          severity: "INFO",
+          page_number: 3,
+          clause_text: "Section 6.1: Provider encrypts all Customer Data at rest using AES-256 and in transit via TLS 1.2 or higher.",
+          explanation: "Section 6.1 explicitly satisfies both AES-256 storage encryption and TLS 1.2+ transport requirements.",
+          is_overridden: false,
+        },
+        {
+          id: 1002,
+          audit_job_id: 101,
+          rule_id: "SOC2-INC-02",
+          rule_title: "Security Incident Notification Window",
+          verdict: "NON_COMPLIANT",
+          severity: "HIGH",
+          page_number: 5,
+          clause_text: "Section 8.2: Provider shall notify Customer within seven (7) business days after verifying an unauthorized disclosure.",
+          explanation: "The 7 business day notice window exceeds the required 48-hour breach notification SLA.",
+          is_overridden: false,
+        },
+        {
+          id: 1003,
+          audit_job_id: 101,
+          rule_id: "SOC2-SLA-03",
+          rule_title: "Production Uptime Commitment",
+          verdict: "WARNING",
+          severity: "MEDIUM",
+          page_number: 7,
+          clause_text: "Section 10.1: Provider targets 99.5% availability on a best-efforts basis without explicit service credits.",
+          explanation: "Targets 99.5% best-efforts uptime below the 99.9% threshold and omits credit remedies.",
+          is_overridden: false,
+        },
+        {
+          id: 1004,
+          audit_job_id: 101,
+          rule_id: "SOC2-SUB-04",
+          rule_title: "Physical Media Destruction Clause",
+          verdict: "NOT_APPLICABLE",
+          severity: "INFO",
+          page_number: 2,
+          clause_text: "Section 2.4: Platform is delivered exclusively as a multi-tenant cloud SaaS offering with no on-premise customer hardware.",
+          explanation: "Multi-tenant cloud SaaS scope makes physical media tape disposal controls not applicable.",
+          is_overridden: false,
+        },
+      ],
+      102: [
+        {
+          id: 1005,
+          audit_job_id: 102,
+          rule_id: "SOC2-ENC-01",
+          rule_title: "Encryption at Rest & In Transit",
+          verdict: "COMPLIANT",
+          severity: "INFO",
+          page_number: 3,
+          clause_text: "Section 6.1: Provider encrypts all Customer Data at rest using AES-256-GCM and in transit via TLS 1.3.",
+          explanation: "Upgraded to AES-256-GCM and TLS 1.3, exceeding baseline requirements.",
+          is_overridden: false,
+        },
+        {
+          id: 1006,
+          audit_job_id: 102,
+          rule_id: "SOC2-INC-02",
+          rule_title: "Security Incident Notification Window",
+          verdict: "COMPLIANT",
+          severity: "INFO",
+          page_number: 5,
+          clause_text: "Section 8.2 (Revised): Provider will notify Customer within 36 hours of confirming any security breach affecting Customer Data.",
+          explanation: "Redlined amendment tightens breach notice to 36 hours, within the 48-hour cap.",
+          is_overridden: false,
+        },
+        {
+          id: 1007,
+          audit_job_id: 102,
+          rule_id: "SOC2-SLA-03",
+          rule_title: "Production Uptime Commitment",
+          verdict: "COMPLIANT",
+          severity: "INFO",
+          page_number: 7,
+          clause_text: "Section 10.1 (Revised): Provider guarantees 99.95% monthly uptime backed by a 10% service credit schedule.",
+          explanation: "Guarantees 99.95% monthly availability with binding fee credits.",
+          is_overridden: false,
+        },
+        {
+          id: 1008,
+          audit_job_id: 102,
+          rule_id: "SOC2-SUB-04",
+          rule_title: "Physical Media Destruction Clause",
+          verdict: "NOT_APPLICABLE",
+          severity: "INFO",
+          page_number: 2,
+          clause_text: "Section 2.4: Platform is delivered exclusively as a cloud SaaS offering.",
+          explanation: "Not applicable for pure cloud-hosted SaaS delivery.",
+          is_overridden: false,
+        },
+      ],
+      103: [
+        {
+          id: 1009,
+          audit_job_id: 103,
+          rule_id: "GDPR-ART28-01",
+          rule_title: "Subprocessor Prior Written Notice",
+          verdict: "COMPLIANT",
+          severity: "INFO",
+          page_number: 2,
+          clause_text: "Clause 4.2: Processor shall notify Controller in writing at least thirty (30) days before authorizing any new Subprocessor.",
+          explanation: "Meets the 30-day advance written notice period and allows objection rights.",
+          is_overridden: false,
+        },
+        {
+          id: 1010,
+          audit_job_id: 103,
+          rule_id: "GDPR-XFER-02",
+          rule_title: "EU Standard Contractual Clauses",
+          verdict: "COMPLIANT",
+          severity: "INFO",
+          page_number: 4,
+          clause_text: "Schedule 3 incorporates Commission Implementing Decision (EU) 2021/914 Module Two (Controller-to-Processor) SCCs.",
+          explanation: "Valid 2021 EU SCC Module Two framework is incorporated into Schedule 3.",
+          is_overridden: false,
+        },
+        {
+          id: 1011,
+          audit_job_id: 103,
+          rule_id: "GDPR-DEL-03",
+          rule_title: "Post-Termination Data Return & Deletion",
+          verdict: "WARNING",
+          severity: "MEDIUM",
+          page_number: 6,
+          clause_text: "Clause 9.3: Processor will delete backups in accordance with standard quarterly rotation schedules unless prohibited by law.",
+          explanation: "Primary data deletion timeline is clear, but encrypted backup retention extends up to 90 days.",
+          is_overridden: false,
+        },
+      ],
+    },
+    schedules: [
+      {
+        id: 1,
+        document_id: 2,
+        framework_id: 1,
+        cron_expression: "0 9 * * 1",
+        next_run_at: "2027-01-04T09:00:00Z",
+        created_at: "2026-12-30T14:30:00Z",
+      },
+    ],
+    chunksByDoc: {
+      1: [
+        { page_number: 2, text: "Section 2.4: Platform is delivered exclusively as a multi-tenant cloud SaaS offering with no on-premise customer hardware." },
+        { page_number: 3, text: "Section 6.1: Provider encrypts all Customer Data at rest using AES-256 and in transit via TLS 1.2 or higher." },
+        { page_number: 5, text: "Section 8.2: Provider shall notify Customer within seven (7) business days after verifying an unauthorized disclosure." },
+        { page_number: 7, text: "Section 10.1: Provider targets 99.5% availability on a best-efforts basis without explicit service credits." },
+      ],
+      2: [
+        { page_number: 2, text: "Section 2.4: Platform is delivered exclusively as a cloud SaaS offering." },
+        { page_number: 3, text: "Section 6.1: Provider encrypts all Customer Data at rest using AES-256-GCM and in transit via TLS 1.3." },
+        { page_number: 5, text: "Section 8.2 (Revised): Provider will notify Customer within 36 hours of confirming any security breach affecting Customer Data." },
+        { page_number: 7, text: "Section 10.1 (Revised): Provider guarantees 99.95% monthly uptime backed by a 10% service credit schedule." },
+      ],
+      3: [
+        { page_number: 2, text: "Clause 4.2: Processor shall notify Controller in writing at least thirty (30) days before authorizing any new Subprocessor." },
+        { page_number: 4, text: "Schedule 3 incorporates Commission Implementing Decision (EU) 2021/914 Module Two (Controller-to-Processor) SCCs." },
+        { page_number: 6, text: "Clause 9.3: Processor will delete backups in accordance with standard quarterly rotation schedules unless prohibited by law." },
+      ],
+    },
+    nextId: 2000,
+  };
+}
+
+let memoryState: DemoState | null = null;
+
+function loadState(): DemoState {
+  if (memoryState) return memoryState;
+  if (typeof window !== "undefined") {
+    try {
+      const raw = localStorage.getItem(DEMO_STATE_KEY);
+      if (raw) {
+        memoryState = JSON.parse(raw) as DemoState;
+        return memoryState;
+      }
+    } catch {
+      // fall through to seed
+    }
+  }
+  memoryState = buildInitialState();
+  return memoryState;
+}
+
+function saveState(state: DemoState): void {
+  memoryState = state;
+  if (typeof window !== "undefined") {
+    try {
+      localStorage.setItem(DEMO_STATE_KEY, JSON.stringify(state));
+    } catch {
+      // ignore quota limits
+    }
+  }
+}
+
+function computeScore(findings: AuditFinding[]): number {
+  const applicable = findings.filter((f) => f.verdict !== "NOT_APPLICABLE");
+  if (applicable.length === 0) return 100.0;
+  const compliant = applicable.filter((f) => f.verdict === "COMPLIANT").length;
+  return Math.round((compliant / applicable.length) * 1000) / 10;
+}
+
+function escapePdfText(text: string): string {
+  return text.replace(/[^\x20-\x7E]/g, " ").replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+}
+
+function buildSimplePdfBlob(lines: string[]): Blob {
+  const maxLines = lines.slice(0, 42);
+  const ops: string[] = ["BT", "/F1 11 Tf", "50 750 Td", "15 TL"];
+  maxLines.forEach((line, idx) => {
+    const safe = escapePdfText(line.slice(0, 95));
+    ops.push(idx === 0 ? `(${safe}) Tj` : `T* (${safe}) Tj`);
+  });
+  ops.push("ET");
+  const stream = ops.join("\n");
+
+  const objects = [
+    "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+    "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+    "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n",
+    `4 0 obj << /Length ${stream.length} >> stream\n${stream}\nendstream endobj\n`,
+    "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+  ];
+
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  for (const obj of objects) {
+    offsets.push(pdf.length);
+    pdf += obj;
+  }
+  const xrefPos = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const off of offsets) {
+    pdf += `${String(off).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+  return new Blob([pdf], { type: "application/pdf" });
+}
+
+function triggerDownloadBlob(blob: Blob, filename: string): void {
+  const url = window.URL.createObjectURL(blob);
+  const a = window.document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  window.document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+}
+
+function scoreTokens(query: string, text: string): number {
+  const qTokens = query.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  if (qTokens.length === 0) return 0;
+  const tLower = text.toLowerCase();
+  let hits = 0;
+  for (const tok of qTokens) {
+    if (tLower.includes(tok)) hits += 1;
+  }
+  return Math.min(0.99, Math.round(((hits / qTokens.length) * 0.72 + 0.25) * 100) / 100);
+}
+
+export const DemoStore = {
+  isEnabled: (): boolean => {
+    if (typeof window === "undefined") return false;
+    return localStorage.getItem(DEMO_FLAG_KEY) === "1";
+  },
+  enable: (): void => {
+    if (typeof window !== "undefined") {
+      localStorage.setItem(DEMO_FLAG_KEY, "1");
+    }
+    loadState();
+  },
+  disable: (): void => {
+    if (typeof window !== "undefined") {
+      localStorage.removeItem(DEMO_FLAG_KEY);
+    }
+  },
+  reset: (): void => {
+    memoryState = buildInitialState();
+    saveState(memoryState);
+  },
+
+  listDocuments: (): Document[] => [...loadState().documents],
+  getDocument: (id: number): Document => {
+    const doc = loadState().documents.find((d) => d.id === id);
+    if (!doc) throw { error: "NotFound", message: `Document #${id} not found`, status_code: 404, request_id: "demo", path: `/documents/${id}` };
+    return doc;
+  },
+  uploadDocument: async (file: File): Promise<Document> => {
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith(".pdf") && !lower.endsWith(".docx") && !lower.endsWith(".txt")) {
+      throw { error: "BadRequest", message: "Only PDF, DOCX, and TXT files are supported.", status_code: 400, request_id: "demo", path: "/documents/upload" };
+    }
+    const st = loadState();
+    const newId = ++st.nextId;
+    const textPreview = lower.endsWith(".txt") ? (await file.text()).slice(0, 1200) : "";
+    const doc: Document = {
+      id: newId,
+      name: file.name,
+      file_type: lower.slice(lower.lastIndexOf(".")),
+      size_bytes: file.size || 2048,
+      status: "COMPLETED",
+      created_at: new Date().toISOString(),
+      organization_id: 1,
+      uploader_id: 1,
+    };
+    st.documents.unshift(doc);
+    st.chunksByDoc[newId] = textPreview
+      ? [{ page_number: 1, text: textPreview }]
+      : [
+          { page_number: 1, text: `Ingested contract "${file.name}" covering security safeguards, breach notification within 48 hours, and AES-256 encryption.` },
+          { page_number: 2, text: `Liability and service level commitments for "${file.name}" include 99.9% uptime and 30-day termination notice.` },
+        ];
+    saveState(st);
+    return doc;
+  },
+  deleteDocument: (id: number): { status: string; message: string } => {
+    const st = loadState();
+    if (st.jobs.some((j) => j.document_id === id)) {
+      throw { error: "BadRequest", message: "Cannot delete document referenced by audit jobs.", status_code: 400, request_id: "demo", path: `/documents/${id}` };
+    }
+    st.documents = st.documents.filter((d) => d.id !== id);
+    delete st.chunksByDoc[id];
+    saveState(st);
+    return { status: "success", message: `Document #${id} deleted successfully.` };
+  },
+  searchDocument: (id: number, query: string, limit: number): Array<{ score: number; text: string; page_number: number }> => {
+    const st = loadState();
+    const chunks = st.chunksByDoc[id] ?? [];
+    return chunks
+      .map((c) => ({ score: scoreTokens(query, c.text), text: c.text, page_number: c.page_number }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit);
+  },
+  chatDocument: (id: number, message: string): { answer: string; citations: Array<{ text: string; page_number: number }> } => {
+    const doc = DemoStore.getDocument(id);
+    const matches = DemoStore.searchDocument(id, message, 2);
+    const top = matches[0];
+    return {
+      answer: top
+        ? `Based on ${doc.name} (Page ${top.page_number}), the relevant contract provision states: "${top.text}"`
+        : `No specific clause matched "${message}" in ${doc.name}. Try querying encryption, breach notice, SLA, or subprocessors.`,
+      citations: matches.map((m) => ({ text: m.text, page_number: m.page_number })),
+    };
+  },
+
+  listFrameworks: (): Framework[] => [...loadState().frameworks],
+  createFramework: (data: { name: string; description: string; rules: Framework["rules"] }): Framework => {
+    const st = loadState();
+    const fw: Framework = { id: ++st.nextId, name: data.name, description: data.description, rules: data.rules };
+    st.frameworks.push(fw);
+    saveState(st);
+    return fw;
+  },
+  updateFramework: (id: number, data: { name?: string; description?: string; rules?: Framework["rules"] }): Framework => {
+    const st = loadState();
+    const fw = st.frameworks.find((f) => f.id === id);
+    if (!fw) throw { error: "NotFound", message: "Framework not found", status_code: 404, request_id: "demo", path: `/frameworks/${id}` };
+    if (data.name !== undefined) fw.name = data.name;
+    if (data.description !== undefined) fw.description = data.description;
+    if (data.rules !== undefined) fw.rules = data.rules;
+    saveState(st);
+    return { ...fw };
+  },
+  deleteFramework: (id: number): { status: string; message: string } => {
+    const st = loadState();
+    st.frameworks = st.frameworks.filter((f) => f.id !== id);
+    saveState(st);
+    return { status: "success", message: `Framework #${id} deleted successfully.` };
+  },
+
+  listAudits: (): AuditJob[] => [...loadState().jobs],
+  getAudit: (id: number): AuditJob => {
+    const job = loadState().jobs.find((j) => j.id === id);
+    if (!job) throw { error: "NotFound", message: `Audit Job #${id} not found`, status_code: 404, request_id: "demo", path: `/audits/${id}` };
+    return job;
+  },
+  getFindings: (jobId: number): AuditFinding[] => [...(loadState().findingsByJob[jobId] ?? [])],
+
+  runAudit: (docId: number, fwId: number): AuditJob => {
+    const st = loadState();
+    const doc = DemoStore.getDocument(docId);
+    const fw = st.frameworks.find((f) => f.id === fwId);
+    if (!fw) throw { error: "NotFound", message: "Framework not found", status_code: 404, request_id: "demo", path: "/audits/run" };
+    const jobId = ++st.nextId;
+    const chunks = st.chunksByDoc[docId] ?? [{ page_number: 1, text: doc.name }];
+    const verdicts: AuditFinding["verdict"][] = ["COMPLIANT", "COMPLIANT", "WARNING", "COMPLIANT"];
+    const findings: AuditFinding[] = fw.rules.map((rule, idx) => {
+      const verdict = verdicts[idx % verdicts.length];
+      const chunk = chunks[idx % chunks.length];
+      return {
+        id: ++st.nextId,
+        audit_job_id: jobId,
+        rule_id: rule.rule_id,
+        rule_title: rule.title,
+        verdict,
+        severity: verdict === "COMPLIANT" ? "INFO" : rule.severity || "MEDIUM",
+        page_number: chunk.page_number,
+        clause_text: chunk.text,
+        explanation: `Demo audit check against "${rule.title}" evaluated section on page ${chunk.page_number}.`,
+        is_overridden: false,
+      };
+    });
+    const now = new Date().toISOString();
+    const job: AuditJob = {
+      id: jobId,
+      document_id: docId,
+      framework_id: fwId,
+      status: "COMPLETED",
+      score: computeScore(findings),
+      started_at: now,
+      completed_at: now,
+      run_by_id: 1,
+      eval_result: { faithfulness: 0.94, answer_relevance: 0.91, context_recall: 0.89 },
+    };
+    st.jobs.unshift(job);
+    st.findingsByJob[jobId] = findings;
+    saveState(st);
+    return job;
+  },
+
+  overrideFinding: (jobId: number, findingId: number, status: string, explanation: string): AuditFinding => {
+    const st = loadState();
+    const findings = st.findingsByJob[jobId] ?? [];
+    const target = findings.find((f) => f.id === findingId);
+    if (!target) throw { error: "NotFound", message: "Finding not found", status_code: 404, request_id: "demo", path: `/audits/${jobId}/findings/${findingId}/override` };
+    target.verdict = status as AuditFinding["verdict"];
+    target.is_overridden = true;
+    target.overridden_status = status;
+    target.overridden_explanation = explanation;
+    const job = st.jobs.find((j) => j.id === jobId);
+    if (job) job.score = computeScore(findings);
+    saveState(st);
+    return { ...target };
+  },
+
+  compareAudits: (jobAId: number, jobBId: number) => {
+    const st = loadState();
+    const jobA = DemoStore.getAudit(jobAId);
+    const jobB = DemoStore.getAudit(jobBId);
+    const docA = st.documents.find((d) => d.id === jobA.document_id);
+    const docB = st.documents.find((d) => d.id === jobB.document_id);
+    const fwA = st.frameworks.find((f) => f.id === jobA.framework_id);
+    const fwB = st.frameworks.find((f) => f.id === jobB.framework_id);
+    const fA = st.findingsByJob[jobAId] ?? [];
+    const fB = st.findingsByJob[jobBId] ?? [];
+    const mapB = new Map(fB.map((f) => [f.rule_id, f]));
+    const seen = new Set<string>();
+    const comparison: Array<Record<string, unknown>> = [];
+
+    for (const a of fA) {
+      seen.add(a.rule_id);
+      const b = mapB.get(a.rule_id);
+      comparison.push({
+        rule_id: a.rule_id,
+        rule_title: a.rule_title,
+        verdict_a: a.verdict,
+        verdict_b: b ? b.verdict : "NOT_APPLICABLE",
+        clause_a: a.clause_text,
+        clause_b: b?.clause_text ?? null,
+        explanation_a: a.explanation,
+        explanation_b: b?.explanation ?? null,
+      });
+    }
+    for (const b of fB) {
+      if (!seen.has(b.rule_id)) {
+        comparison.push({
+          rule_id: b.rule_id,
+          rule_title: b.rule_title,
+          verdict_a: "NOT_APPLICABLE",
+          verdict_b: b.verdict,
+          clause_a: null,
+          clause_b: b.clause_text,
+          explanation_a: null,
+          explanation_b: b.explanation,
+        });
+      }
+    }
+
+    return {
+      job_a: { id: jobA.id, score: jobA.score ?? 0, document_name: docA?.name ?? `Doc #${jobA.document_id}`, framework_name: fwA?.name ?? `Framework #${jobA.framework_id}` },
+      job_b: { id: jobB.id, score: jobB.score ?? 0, document_name: docB?.name ?? `Doc #${jobB.document_id}`, framework_name: fwB?.name ?? `Framework #${jobB.framework_id}` },
+      findings_comparison: comparison,
+    };
+  },
+
+  downloadPdf: (jobId: number): void => {
+    const st = loadState();
+    const job = DemoStore.getAudit(jobId);
+    const doc = st.documents.find((d) => d.id === job.document_id);
+    const fw = st.frameworks.find((f) => f.id === job.framework_id);
+    const findings = st.findingsByJob[jobId] ?? [];
+    const lines = [
+      `AegisPact.AI Compliance Scorecard (Demo Export) - Job #${job.id}`,
+      `Document: ${doc?.name ?? `Doc #${job.document_id}`}`,
+      `Framework: ${fw?.name ?? `Framework #${job.framework_id}`}`,
+      `Score: ${(job.score ?? 0).toFixed(1)}% | Status: ${job.status}`,
+      "----------------------------------------------------------------",
+      ...findings.flatMap((f) => [
+        `[${f.verdict}] ${f.rule_id} - ${f.rule_title}`,
+        `  Notes: ${f.overridden_explanation || f.explanation}`,
+      ]),
+    ];
+    triggerDownloadBlob(buildSimplePdfBlob(lines), `aegispact-scorecard-${jobId}.pdf`);
+  },
+
+  downloadComparisonPdf: (jobAId: number, jobBId: number): void => {
+    const cmp = DemoStore.compareAudits(jobAId, jobBId);
+    const lines = [
+      `AegisPact.AI Comparison Report (Demo) - Job #${jobAId} vs #${jobBId}`,
+      `Job A: ${cmp.job_a.document_name} (${cmp.job_a.score.toFixed(1)}%)`,
+      `Job B: ${cmp.job_b.document_name} (${cmp.job_b.score.toFixed(1)}%)`,
+      "----------------------------------------------------------------",
+      ...cmp.findings_comparison.map(
+        (r) => `${String(r.rule_id)}: ${String(r.verdict_a)} -> ${String(r.verdict_b)} (${String(r.rule_title)})`
+      ),
+    ];
+    triggerDownloadBlob(buildSimplePdfBlob(lines), `aegispact-comparison-${jobAId}-to-${jobBId}.pdf`);
+  },
+
+  downloadCsv: (): void => {
+    const st = loadState();
+    const header = "Audit Job ID,Document Name,Framework Name,Status,Score,Started At\n";
+    const rows = st.jobs.map((j) => {
+      const docName = st.documents.find((d) => d.id === j.document_id)?.name ?? `Doc #${j.document_id}`;
+      const fwName = st.frameworks.find((f) => f.id === j.framework_id)?.name ?? `Framework #${j.framework_id}`;
+      const safe = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      return [j.id, safe(docName), safe(fwName), j.status, j.score ?? 0, j.started_at].join(",");
+    });
+    const blob = new Blob([header + rows.join("\n")], { type: "text/csv;charset=utf-8" });
+    triggerDownloadBlob(blob, "aegispact-compliance-logs.csv");
+  },
+
+  listSchedules: (): AuditSchedule[] => [...loadState().schedules],
+  createSchedule: (data: { document_id: number; framework_id: number; cron_expression: string }): AuditSchedule => {
+    const st = loadState();
+    const sched: AuditSchedule = {
+      id: ++st.nextId,
+      document_id: data.document_id,
+      framework_id: data.framework_id,
+      cron_expression: data.cron_expression,
+      next_run_at: new Date(Date.now() + 3600_000).toISOString(),
+      created_at: new Date().toISOString(),
+    };
+    st.schedules.unshift(sched);
+    saveState(st);
+    return sched;
+  },
+  deleteSchedule: (id: number): { status: string; message: string } => {
+    const st = loadState();
+    st.schedules = st.schedules.filter((s) => s.id !== id);
+    saveState(st);
+    return { status: "success", message: `Schedule #${id} deleted.` };
+  },
+};

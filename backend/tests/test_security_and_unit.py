@@ -28,9 +28,10 @@ import pytest
 from pydantic import ValidationError
 from sqlmodel import select
 
-from app.auth import get_password_hash
+from app.auth import get_password_hash, verify_password
 from app.config import settings
 from app.cron import calculate_next_run
+from app.time_utils import utc_now
 from app.database import async_session_maker, init_db
 from app.evaluator import AuditEvaluator
 from app.main import _csv_safe, app
@@ -53,8 +54,20 @@ from app.rag_engine import (
 )
 
 
+def test_password_hashing_pbkdf2_compat():
+    hashed = get_password_hash("StrongPassword123!")
+    assert hashed.startswith("$pbkdf2-sha256$29000$")
+    assert verify_password("StrongPassword123!", hashed) is True
+    assert verify_password("WrongPassword", hashed) is False
+    assert verify_password("StrongPassword123!", "invalid-hash") is False
+
+    # Verify compatibility with Passlib's documented ab64 format ('.' instead of '+', stripped '=')
+    known_passlib_hash = "$pbkdf2-sha256$29000$abcdefghijklmnopqrstuv$0W6lU5xU4e5T8R9vX0bY4d.K7P9x7b8n0oP1qR2sT3u"
+    assert verify_password("StrongPassword123!", known_passlib_hash) is False
+
+
 def test_cron_calculate_next_run():
-    now = datetime.utcnow()
+    now = utc_now()
     for alias in ("hourly", "daily", "weekly"):
         next_dt = calculate_next_run(alias)
         assert isinstance(next_dt, datetime)
@@ -285,7 +298,10 @@ async def _run_security_endpoint_checks():
     with tempfile.TemporaryDirectory() as tmp_uploads:
         settings.UPLOAD_DIR = tmp_uploads
         try:
-            async with httpx.AsyncClient(app=app, base_url="http://testserver") as client:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://testserver",
+            ) as client:
                 # 1. Health endpoint must not leak internal URLs
                 health_res = await client.get("/api/v1/health")
                 assert health_res.status_code in (200, 503)
@@ -492,7 +508,65 @@ async def _run_security_endpoint_checks():
                 assert parsed_event["status"] == "COMPLETED"
                 assert parsed_event["done"] is True
 
-                # 8. Logout revokes Bearer token across regular & SSE endpoints
+                # 8. Org-admin team onboarding & cross-org isolation
+                non_admin_users = await client.get("/api/v1/users", headers=hdr_member)
+                assert non_admin_users.status_code == 403
+
+                list_users = await client.get("/api/v1/users", headers=hdr_a)
+                assert list_users.status_code == 200
+                assert len(list_users.json()) >= 2
+
+                invite_res = await client.post(
+                    "/api/v1/users",
+                    json={
+                        "email": "reviewer_alpha@example.com",
+                        "password": "ReviewerPassword123!",
+                        "full_name": "Reviewer Alpha",
+                        "is_admin": False,
+                    },
+                    headers=hdr_a,
+                )
+                assert invite_res.status_code == 201, invite_res.text
+                reviewer_id = invite_res.json()["id"]
+                assert invite_res.json()["organization_id"] == org_a_id
+                assert invite_res.json()["is_admin"] is False
+
+                reviewer_login = await client.post(
+                    "/api/v1/auth/token",
+                    data={"username": "reviewer_alpha@example.com", "password": "ReviewerPassword123!"},
+                )
+                assert reviewer_login.status_code == 200
+
+                # Org B admin cannot modify Org A member; Org A admin cannot deactivate self
+                cross_patch = await client.patch(
+                    f"/api/v1/users/{reviewer_id}",
+                    json={"is_active": False},
+                    headers=hdr_b,
+                )
+                assert cross_patch.status_code == 403
+
+                self_deactivate = await client.patch(
+                    f"/api/v1/users/{admin_user.id}",
+                    json={"is_active": False},
+                    headers=hdr_a,
+                )
+                assert self_deactivate.status_code == 400
+
+                deactivate_res = await client.patch(
+                    f"/api/v1/users/{reviewer_id}",
+                    json={"is_active": False},
+                    headers=hdr_a,
+                )
+                assert deactivate_res.status_code == 200
+                assert deactivate_res.json()["is_active"] is False
+
+                deactivated_login = await client.post(
+                    "/api/v1/auth/token",
+                    data={"username": "reviewer_alpha@example.com", "password": "ReviewerPassword123!"},
+                )
+                assert deactivated_login.status_code == 403
+
+                # 9. Logout revokes Bearer token across regular & SSE endpoints
                 logout_res = await client.post("/api/v1/auth/logout", headers=hdr_a)
                 assert logout_res.status_code == 200
 
@@ -517,6 +591,7 @@ def test_security_endpoints_and_rbac():
 
 
 if __name__ == "__main__":
+    test_password_hashing_pbkdf2_compat()
     test_cron_calculate_next_run()
     test_parser_docx_and_txt()
     test_rag_chunker_embeddings_lru_and_validators()

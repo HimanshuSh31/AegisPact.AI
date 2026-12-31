@@ -150,7 +150,10 @@ async def test_advanced_features():
     from app.main import app
     
     # ── Test Suite ──
-    async with httpx.AsyncClient(app=app, base_url="http://testserver") as client:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
         # 1. Login
         login_res = await client.post(
             "/api/v1/auth/token",

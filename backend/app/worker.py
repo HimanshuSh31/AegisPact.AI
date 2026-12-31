@@ -2,7 +2,6 @@ import os
 import html
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 import logging
 import socket
 from urllib.parse import urlparse
@@ -17,6 +16,7 @@ from app.models import Document, AuditJob, ComplianceFramework, AuditFinding, Jo
 from app.parser import ContractParser
 from app.rag_engine import SemanticChunker, DenseRetriever, HybridSearchEngine, LLMAuditor
 from app.evaluator import AuditEvaluator
+from app.time_utils import utc_now
 
 logger = logging.getLogger("contract_auditor.worker")
 
@@ -250,7 +250,7 @@ async def async_run_audit_job(audit_job_id: int):
             job.eval_result = eval_scores
 
             job.status = JobStatus.COMPLETED
-            job.completed_at = datetime.utcnow()
+            job.completed_at = utc_now()
             await session.commit()
             
             # Send notification
@@ -266,7 +266,7 @@ async def async_run_audit_job(audit_job_id: int):
                 job_reload = await session.get(AuditJob, audit_job_id)
                 if job_reload:
                     job_reload.status = JobStatus.FAILED
-                    job_reload.completed_at = datetime.utcnow()
+                    job_reload.completed_at = utc_now()
                     await session.commit()
                     # Send failure notification
                     await notify_audit_completion(job_reload.id, session, failed=True, error_msg=str(e))

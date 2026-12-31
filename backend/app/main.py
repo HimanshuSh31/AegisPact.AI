@@ -5,13 +5,11 @@ import json
 import uuid
 import shutil
 import asyncio
-from datetime import datetime
 from typing import List, Optional, AsyncGenerator, Literal
 from pydantic import BaseModel, Field
 from contextlib import asynccontextmanager
 
 import httpx
-import redis.asyncio as aioredis
 from fastapi import (
     BackgroundTasks, FastAPI, Depends, HTTPException, status, UploadFile,
     File, Request, Response, Query, WebSocket, WebSocketDisconnect
@@ -37,7 +35,8 @@ from app.logger import get_logger
 from app.models import (
     User, Organization, Document, ComplianceFramework, AuditJob, AuditFinding,
     UserCreate, UserRead, Token, FrameworkCreate, AuditJobCreate, AuditJobBatchCreate, JobStatus, DocumentRead,
-    AuditFindingOverride, FindingStatus, AuditSchedule, AuditScheduleCreate, FrameworkUpdate
+    AuditFindingOverride, FindingStatus, AuditSchedule, AuditScheduleCreate, FrameworkUpdate,
+    TeamMemberCreate, TeamMemberUpdate,
 )
 from jose import jwt, JWTError
 from app.auth import (
@@ -45,6 +44,8 @@ from app.auth import (
     get_current_user, require_admin, revoke_token, is_token_revoked
 )
 from app.cron import calculate_next_run  # noqa: F401
+from app.redis_pool import get_redis_client, close_redis_client
+from app.time_utils import utc_now
 from app.worker import (
     celery_app, process_document_task, run_audit_job_task,
     async_process_document, async_run_audit_job
@@ -90,7 +91,7 @@ async def cron_scheduler_loop():
     await asyncio.sleep(5)
     while True:
         try:
-            now = datetime.utcnow()
+            now = utc_now()
             async with async_session_maker() as db:
                 stmt = select(AuditSchedule).where(AuditSchedule.next_run_at <= now)
                 bind = db.get_bind()
@@ -147,8 +148,9 @@ async def lifespan(app: FastAPI):
     
     yield
     
-    # Cancel task on shutdown
+    # Cancel task & close pooled clients on shutdown
     loop_task.cancel()
+    await close_redis_client()
     log.info("shutdown", service="AegisPact.AI API")
 
 # ---------------------------------------------------------
@@ -348,13 +350,46 @@ async def root_redirect():
 # In-memory WebSocket connection manager for audit streaming
 # ---------------------------------------------------------
 class AuditStreamManager:
-    """Manages active WebSocket connections per audit job ID."""
+    """Manages active WebSocket connections per audit job ID with optional Redis Pub/Sub relay."""
+
     def __init__(self):
         self._connections: dict[int, list[WebSocket]] = {}
+        self._pubsub_tasks: dict[int, asyncio.Task] = {}
+
+    async def _listen_redis(self, job_id: int) -> None:
+        pubsub = None
+        try:
+            r = get_redis_client()
+            pubsub = r.pubsub()
+            await pubsub.subscribe(f"audit_stream:{job_id}")
+            async for raw_msg in pubsub.listen():
+                if raw_msg.get("type") != "message":
+                    continue
+                payload_raw = raw_msg.get("data")
+                if isinstance(payload_raw, bytes):
+                    payload_raw = payload_raw.decode("utf-8", errors="ignore")
+                try:
+                    data = json.loads(payload_raw)
+                except Exception:
+                    continue
+                await self._send_local(job_id, data)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+        finally:
+            if pubsub is not None:
+                try:
+                    await pubsub.unsubscribe(f"audit_stream:{job_id}")
+                    await pubsub.aclose()
+                except Exception:
+                    pass
 
     async def connect(self, job_id: int, ws: WebSocket):
         await ws.accept()
         self._connections.setdefault(job_id, []).append(ws)
+        if job_id not in self._pubsub_tasks:
+            self._pubsub_tasks[job_id] = asyncio.create_task(self._listen_redis(job_id))
 
     def disconnect(self, job_id: int, ws: WebSocket):
         conns = self._connections.get(job_id)
@@ -364,16 +399,31 @@ class AuditStreamManager:
             conns.remove(ws)
         if not conns:
             self._connections.pop(job_id, None)
+            task = self._pubsub_tasks.pop(job_id, None)
+            if task is not None:
+                task.cancel()
 
-    async def broadcast(self, job_id: int, message: dict):
+    async def _send_local(self, job_id: int, message: dict):
         dead = []
-        for ws in self._connections.get(job_id, []):
+        for ws in list(self._connections.get(job_id, [])):
             try:
                 await ws.send_json(message)
             except Exception:
                 dead.append(ws)
         for ws in dead:
             self.disconnect(job_id, ws)
+
+    async def broadcast(self, job_id: int, message: dict):
+        relayed = False
+        try:
+            r = get_redis_client()
+            subscribers = await r.publish(f"audit_stream:{job_id}", json.dumps(message))
+            if job_id in self._pubsub_tasks and subscribers and subscribers > 0:
+                relayed = True
+        except Exception:
+            pass
+        if not relayed:
+            await self._send_local(job_id, message)
 
 audit_stream = AuditStreamManager()
 
@@ -405,9 +455,8 @@ async def health_check(
 
     # 2. Redis probe
     try:
-        r = aioredis.from_url(settings.REDIS_URL, socket_connect_timeout=1)
+        r = get_redis_client()
         await r.ping()
-        await r.aclose()
         services["redis"] = {"status": "healthy"}
     except Exception as exc:
         services["redis"] = {"status": "unavailable", "detail": "offline — using memory fallback"}
@@ -436,7 +485,7 @@ async def health_check(
         "status": overall,
         "version": "1.0.0",
         "service": "AegisPact.AI API",
-        "timestamp": datetime.utcnow().isoformat() + "Z",
+        "timestamp": utc_now().isoformat() + "Z",
         "services": services,
     }
 
@@ -623,6 +672,107 @@ async def logout_user(request: Request, response: Response):
         secure=settings.COOKIE_SECURE,
     )
     return {"detail": "Logged out successfully"}
+
+
+# ---------------------------------------------------------
+# Organization Team Management (Admin only)
+# ---------------------------------------------------------
+
+@v1.get(
+    "/users",
+    response_model=List[UserRead],
+    summary="List users in the current organization (Admin only)",
+    tags=["Users"],
+)
+@limiter.limit("60/minute")
+async def list_organization_users(
+    request: Request,
+    response: Response,
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=20, ge=1, le=100),
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    offset = (page - 1) * limit
+    stmt = (
+        select(User)
+        .where(User.organization_id == current_user.organization_id)
+        .order_by(User.id.asc())
+        .offset(offset)
+        .limit(limit)
+    )
+    users = (await db.execute(stmt)).scalars().all()
+    response.headers["X-Page"] = str(page)
+    response.headers["X-Limit"] = str(limit)
+    return users
+
+
+@v1.post(
+    "/users",
+    response_model=UserRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a team member inside the current organization (Admin only)",
+    tags=["Users"],
+)
+@limiter.limit("20/minute")
+async def create_organization_user(
+    request: Request,
+    response: Response,
+    member_data: TeamMemberCreate,
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    existing = (await db.execute(select(User).where(User.email == member_data.email))).scalar_one_or_none()
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
+
+    user = User(
+        email=member_data.email,
+        hashed_password=get_password_hash(member_data.password),
+        full_name=member_data.full_name,
+        organization_id=current_user.organization_id,
+        is_admin=member_data.is_admin,
+        is_active=True,
+    )
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    return user
+
+
+@v1.patch(
+    "/users/{id}",
+    response_model=UserRead,
+    summary="Update a team member's active status or admin role (Admin only)",
+    tags=["Users"],
+)
+async def update_organization_user(
+    id: int,
+    payload: TeamMemberUpdate,
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    target = await db.get(User, id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    if target.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Not authorized to modify users outside your organization")
+
+    if target.id == current_user.id:
+        if payload.is_active is False:
+            raise HTTPException(status_code=400, detail="Admins cannot deactivate their own account.")
+        if payload.is_admin is False:
+            raise HTTPException(status_code=400, detail="Admins cannot remove their own administrator role.")
+
+    if payload.is_active is not None:
+        target.is_active = payload.is_active
+    if payload.is_admin is not None:
+        target.is_admin = payload.is_admin
+
+    db.add(target)
+    await db.commit()
+    await db.refresh(target)
+    return target
 
 
 # ---------------------------------------------------------
@@ -1737,7 +1887,7 @@ async def override_finding(
     finding.overridden_status = payload.status
     finding.overridden_explanation = payload.explanation
     finding.overridden_by_id = current_user.id
-    finding.overridden_at = datetime.utcnow()
+    finding.overridden_at = utc_now()
     db.add(finding)
     await db.flush()
 

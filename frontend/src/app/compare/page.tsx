@@ -145,8 +145,9 @@ export default function CompareAuditsPage() {
         <section className="rounded-xl border border-slate-900 bg-slate-900/20 p-6">
           <form onSubmit={handleCompare} className="grid gap-4 sm:grid-cols-5 items-end">
             <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-400 mb-2">Audit Job A (Original)</label>
+              <label htmlFor="compare-job-a" className="block text-xs font-semibold text-slate-400 mb-2">Audit Job A (Original)</label>
               <select
+                id="compare-job-a"
                 value={jobAId}
                 onChange={(e) => setJobAId(e.target.value)}
                 className="w-full rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
@@ -161,8 +162,9 @@ export default function CompareAuditsPage() {
             </div>
 
             <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-400 mb-2">Audit Job B (Comparison)</label>
+              <label htmlFor="compare-job-b" className="block text-xs font-semibold text-slate-400 mb-2">Audit Job B (Comparison)</label>
               <select
+                id="compare-job-b"
                 value={jobBId}
                 onChange={(e) => setJobBId(e.target.value)}
                 className="w-full rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"

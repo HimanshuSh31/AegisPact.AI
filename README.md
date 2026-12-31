@@ -219,9 +219,10 @@ npm run dev
 
 ## 🌐 GitHub Pages Deployment
 
-The frontend dashboard is configured to automatically deploy to GitHub Pages on every push modifying the `frontend` workspace:
+The frontend dashboard is live on GitHub Pages at **https://himanshush31.github.io/AegisPact.AI/** and automatically deploys on every push modifying `frontend/**` or `deploy-pages.yml`:
+- **Interactive Demo Mode:** Click **"Explore Interactive Demo (No Backend Required)"** on `/login` to explore sample contracts, compliance scorecards, interactive overrides, version comparisons, RAG search, conversational chat, policy builder, and CSV/PDF exports directly in the browser when no backend API is running.
 - **Routing:** Uses client-side query string parameters (`/audit?id=[id]`) instead of dynamic path parameters to support static HTML hosting.
-- **Base Prefix:** Production builds automatically prepend the `/AegisPact.AI` repository name prefix (via `next.config.mjs`) to resolve static assets on GitHub Pages, while local dev and Docker builds (`NEXT_PUBLIC_BASE_PATH=""`) remain prefix-free at `/`.
+- **Base Prefix:** Production builds automatically prepend the `/AegisPact.AI` repository name prefix (via `next.config.mjs`) and emit `.nojekyll` so `_next/static` assets serve cleanly on GitHub Pages, while local dev and Docker builds (`NEXT_PUBLIC_BASE_PATH=""`) remain prefix-free at `/`.
 - **Workflow:** Deploys via `.github/workflows/deploy-pages.yml` to the `gh-pages` branch.
 
 ---
@@ -236,6 +237,9 @@ All endpoints are versioned under `/api/v1/`. Interactive docs at **http://local
 | `POST` | `/api/v1/auth/token` | Login and obtain JWT access token (sets HttpOnly refresh cookie) |
 | `POST` | `/api/v1/auth/refresh` | Rotate and issue new access/refresh tokens using HttpOnly cookie |
 | `POST` | `/api/v1/auth/logout` | Logout user and clear HttpOnly refresh cookie |
+| `GET` | `/api/v1/users` | List members in the current organization (Admin only) |
+| `POST` | `/api/v1/users` | Add a team member to the current organization (Admin only) |
+| `PATCH` | `/api/v1/users/{id}` | Activate/deactivate or update admin role for org member (Admin only) |
 | `GET` | `/api/v1/documents` | List ingested documents (paginated) |
 | `GET` | `/api/v1/documents/{id}` | Get document metadata and parsing status |
 | `POST` | `/api/v1/documents/upload` | Upload a contract file (magic-byte validated, 50 MB limit) |
@@ -317,8 +321,8 @@ npm run lint -- --max-warnings 0
 AegisPact.AI/
 ├── backend/
 │   ├── app/
-│   │   ├── main.py          # FastAPI app, routes, middleware
-│   │   ├── auth.py          # JWT authentication & jti revocation
+│   │   ├── main.py          # FastAPI app, routes, middleware, WS Pub/Sub relay
+│   │   ├── auth.py          # Stdlib PBKDF2-SHA256 + JWT & jti revocation
 │   │   ├── config.py        # Environment settings
 │   │   ├── cron.py          # 5-field cron parser & next-run scheduler
 │   │   ├── database.py      # Async SQLAlchemy engine & dialect migrations
@@ -329,6 +333,8 @@ AegisPact.AI/
 │   │   ├── pdf_generator.py # ReportLab PDF generator
 │   │   ├── rag_engine.py    # Stage B: Hybrid RAG engine
 │   │   ├── evaluator.py     # Stage C: Ragas MLOps evaluator
+│   │   ├── redis_pool.py    # Loop-scoped pooled async Redis helper
+│   │   ├── time_utils.py    # UTC datetime helpers
 │   │   └── worker.py        # Celery task definitions
 │   ├── tests/
 │   │   ├── test_security_and_unit.py
@@ -370,7 +376,8 @@ AegisPact.AI/
 │       │   └── scheduler/page.tsx       # Cron audit scheduler & exports
 │       └── lib/
 │           ├── api.ts                   # Typed API client
-│           ├── auth.ts                  # Auth hook + token management
+│           ├── auth.ts                  # Auth hook, token store & Demo Mode toggle
+│           ├── demo.ts                  # Stateful client-side Demo Mode data & exporters
 │           ├── toast.tsx                # Toast notification system
 │           └── skeletons.tsx            # Skeleton loading components
 ├── nginx/

@@ -235,7 +235,7 @@ def test_models_sanitization_and_pdf_generation():
         {
             "rule_id": "WARN-01",
             "rule_title": "Uncapped Liability <Draft>",
-            "status": "WARNING",
+            "verdict": "WARNING",
             "severity": "MEDIUM",
             "page_number": 2,
             "clause_text": "Liability <= 100 & fees.",

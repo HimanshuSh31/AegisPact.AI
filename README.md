@@ -351,10 +351,13 @@ AegisPact.AI/
 │   ├── postcss.config.js
 │   ├── tailwind.config.js
 │   ├── tsconfig.json
+│   ├── public/
+│   │   └── .nojekyll            # Prevents GitHub Pages Jekyll from skipping _next/
 │   └── src/
 │       ├── app/
 │       │   ├── page.tsx                 # Main compliance dashboard
 │       │   ├── layout.tsx               # Root layout + ToastProvider
+│       │   ├── icon.svg                 # App favicon
 │       │   ├── globals.css              # Design tokens + animations
 │       │   ├── login/page.tsx           # Auth page
 │       │   ├── audit/

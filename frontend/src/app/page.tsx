@@ -8,7 +8,7 @@ import {
   Clock, Database, ArrowRight, BookOpen, BarChart3,
   Activity, Play, UserCheck, LogOut, Menu, X,
   Loader2, AlertCircle, RefreshCw, UploadCloud, XCircle,
-  Search, GitCompare, MessageSquare, Download
+  Search, GitCompare, MessageSquare, Download, Trash2, Users
 } from "lucide-react";
 
 import { useAuth } from "@/lib/auth";
@@ -91,7 +91,9 @@ function DropZone({
       } ${isUploading ? "pointer-events-none" : ""}`}
     >
       <input
+        id="contract-file-input"
         ref={inputRef}
+        aria-label="Upload contract file (PDF, DOCX, or TXT)"
         type="file"
         accept=".pdf,.docx,.txt"
         className="hidden"
@@ -366,6 +368,17 @@ export default function Dashboard() {
     }
   }, [toastSuccess, toastError]);
 
+  const handleDeleteDocument = useCallback(async (docId: number, docName: string) => {
+    try {
+      await documentsApi.delete(docId);
+      setDocuments((prev) => prev.filter((d) => d.id !== docId));
+      setSelectedDocIds((prev) => prev.filter((id) => id !== docId));
+      toastSuccess("Document deleted", `"${docName}" removed.`);
+    } catch (e: any) {
+      toastError("Delete failed", e?.message || "Referenced or restricted documents cannot be deleted.");
+    }
+  }, [toastSuccess, toastError]);
+
   if (authLoading) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center">
@@ -529,6 +542,12 @@ export default function Dashboard() {
               className="flex items-center gap-1.5 rounded-lg border border-slate-800 text-slate-400 hover:text-white hover:border-slate-700 px-3 py-1.5 text-xs font-semibold transition-all"
             >
               <GitCompare className="h-4 w-4" /> Compare
+            </Link>
+            <Link
+              href="/team"
+              className="flex items-center gap-1.5 rounded-lg border border-slate-800 text-slate-400 hover:text-white hover:border-slate-700 px-3 py-1.5 text-xs font-semibold transition-all"
+            >
+              <Users className="h-4 w-4" /> Team
             </Link>
             <button
               type="button"
@@ -807,7 +826,18 @@ export default function Dashboard() {
                         </p>
                       </div>
                     </div>
-                    <StatusBadge status={doc.status} />
+                    <div className="flex items-center gap-3">
+                      <StatusBadge status={doc.status} />
+                      <button
+                        type="button"
+                        aria-label={`Delete ${doc.name}`}
+                        onClick={() => handleDeleteDocument(doc.id, doc.name)}
+                        className="p-1.5 rounded-lg border border-slate-800 text-slate-500 hover:text-rose-400 hover:border-rose-900/50 transition-colors"
+                        title="Delete unreferenced document (Admin only)"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
                   </div>
                 ))
               )}

@@ -147,6 +147,9 @@ Runs post-audit scoring with **Ragas** (`datasets`) when available, and determin
 - Full diffing analysis comparing compliance score differences, Ragas quality metrics, and rule verdict changes
 - Verdict change indicators ("Improved!" / "Verdict Changed") highlighting redline revisions
 
+### Team & Access Management (`/team`)
+- Organization administrators can onboard reviewers or co-admins and toggle user active/role states in real time
+
 ### Login / Register
 - Glassmorphic auth page with animated shield logo
 - Tab-based Login / Register toggle
@@ -222,8 +225,8 @@ npm run dev
 The frontend dashboard is live on GitHub Pages at **https://himanshush31.github.io/AegisPact.AI/** and automatically deploys on every push modifying `frontend/**` or `deploy-pages.yml`:
 - **Interactive Demo Mode:** Click **"Explore Interactive Demo (No Backend Required)"** on `/login` to explore sample contracts, compliance scorecards, interactive overrides, version comparisons, RAG search, conversational chat, policy builder, and CSV/PDF exports directly in the browser when no backend API is running.
 - **Routing:** Uses client-side query string parameters (`/audit?id=[id]`) instead of dynamic path parameters to support static HTML hosting.
-- **Base Prefix:** Production builds automatically prepend the `/AegisPact.AI` repository name prefix (via `next.config.mjs`) and emit `.nojekyll` so `_next/static` assets serve cleanly on GitHub Pages, while local dev and Docker builds (`NEXT_PUBLIC_BASE_PATH=""`) remain prefix-free at `/`.
-- **Workflow:** Deploys via `.github/workflows/deploy-pages.yml` to the `gh-pages` branch.
+- **Base Prefix:** Production builds automatically prepend the `/AegisPact.AI` repository name prefix with `trailingSlash: true` (via `next.config.mjs`) and emit `.nojekyll` so `_next/static` assets and RSC prefetches serve cleanly on GitHub Pages, while local dev and Docker builds (`NEXT_PUBLIC_BASE_PATH=""`) remain prefix-free at `/`.
+- **Workflow:** Deploys natively via `.github/workflows/deploy-pages.yml` (`actions/upload-pages-artifact@v5` + `actions/deploy-pages@v5`).
 
 ---
 
@@ -373,7 +376,8 @@ AegisPact.AI/
 │       │   ├── compare/page.tsx         # Audit compare page
 │       │   ├── chat/page.tsx            # Conversational RAG chat page
 │       │   ├── frameworks-builder/page.tsx # Custom framework builder
-│       │   └── scheduler/page.tsx       # Cron audit scheduler & exports
+│       │   ├── scheduler/page.tsx       # Cron audit scheduler & exports
+│       │   └── team/page.tsx            # Organization team & RBAC manager
 │       └── lib/
 │           ├── api.ts                   # Typed API client
 │           ├── auth.ts                  # Auth hook, token store & Demo Mode toggle

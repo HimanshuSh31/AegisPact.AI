@@ -138,8 +138,9 @@ export default function ContractChatPage() {
           {/* Contract Selector Header */}
           <div className="border-b border-slate-900 bg-slate-950/40 p-4 shrink-0">
             <div className="max-w-3xl mx-auto flex items-center gap-4 flex-wrap">
-              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Select Document:</span>
+              <label htmlFor="chat-doc-select" className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Select Document:</label>
               <select
+                id="chat-doc-select"
                 value={selectedDocId}
                 disabled={sending}
                 onChange={(e) => {
@@ -217,6 +218,7 @@ export default function ContractChatPage() {
           <div className="border-t border-slate-900 bg-slate-950/40 p-4 shrink-0">
             <form onSubmit={handleSend} className="max-w-3xl mx-auto flex gap-3">
               <input
+                aria-label="Ask a compliance question about the contract"
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}

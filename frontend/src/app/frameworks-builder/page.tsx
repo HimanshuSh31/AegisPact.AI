@@ -198,8 +198,9 @@ export default function PolicyBuilderPage() {
 
             <form onSubmit={handleSave} className="space-y-6">
               <div className="space-y-2">
-                <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Framework Name</label>
+                <label htmlFor="fw-name" className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Framework Name</label>
                 <input
+                  id="fw-name"
                   type="text"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
@@ -210,8 +211,9 @@ export default function PolicyBuilderPage() {
               </div>
 
               <div className="space-y-2">
-                <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Description</label>
+                <label htmlFor="fw-description" className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Description</label>
                 <textarea
+                  id="fw-description"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="e.g. Compliance audits for third party processor agreements evaluating security controls and subprocessor conditions."
@@ -224,7 +226,7 @@ export default function PolicyBuilderPage() {
               {/* Dynamic Rules Segment */}
               <div className="space-y-4">
                 <div className="flex justify-between items-center">
-                  <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Audit Rules ({rules.length})</label>
+                  <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Audit Rules ({rules.length})</span>
                   <button
                     type="button"
                     onClick={handleAddRule}
@@ -239,6 +241,7 @@ export default function PolicyBuilderPage() {
                     <div key={idx} className="rounded-lg border border-slate-900 bg-slate-900/10 p-4 space-y-3 relative">
                       <button
                         type="button"
+                        aria-label={`Remove rule ${idx + 1}`}
                         onClick={() => handleRemoveRule(idx)}
                         className="absolute top-4 right-4 text-slate-600 hover:text-red-400 transition-colors"
                       >
@@ -247,8 +250,9 @@ export default function PolicyBuilderPage() {
 
                       <div className="grid grid-cols-12 gap-3">
                         <div className="col-span-4 space-y-1">
-                          <label className="text-[10px] font-bold text-slate-500">RULE ID</label>
+                          <label htmlFor={`rule-id-${idx}`} className="text-[10px] font-bold text-slate-500">RULE ID</label>
                           <input
+                            id={`rule-id-${idx}`}
                             type="text"
                             value={rule.rule_id}
                             onChange={(e) => handleRuleChange(idx, "rule_id", e.target.value)}
@@ -258,8 +262,9 @@ export default function PolicyBuilderPage() {
                           />
                         </div>
                         <div className="col-span-8 space-y-1">
-                          <label className="text-[10px] font-bold text-slate-500">RULE TITLE</label>
+                          <label htmlFor={`rule-title-${idx}`} className="text-[10px] font-bold text-slate-500">RULE TITLE</label>
                           <input
+                            id={`rule-title-${idx}`}
                             type="text"
                             value={rule.title}
                             onChange={(e) => handleRuleChange(idx, "title", e.target.value)}
@@ -271,8 +276,9 @@ export default function PolicyBuilderPage() {
                       </div>
 
                       <div className="space-y-1">
-                        <label className="text-[10px] font-bold text-slate-500">COMPLIANCE CRITERIA DESCRIPTION</label>
+                        <label htmlFor={`rule-desc-${idx}`} className="text-[10px] font-bold text-slate-500">COMPLIANCE CRITERIA DESCRIPTION</label>
                         <textarea
+                          id={`rule-desc-${idx}`}
                           value={rule.description}
                           onChange={(e) => handleRuleChange(idx, "description", e.target.value)}
                           placeholder="Verifies that the processor must notify the controller of any updates..."
@@ -284,8 +290,9 @@ export default function PolicyBuilderPage() {
 
                       <div className="grid grid-cols-2 gap-3">
                         <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-slate-500">SEVERITY IMPACT</label>
+                          <label htmlFor={`rule-sev-${idx}`} className="text-[10px] font-bold text-slate-500">SEVERITY IMPACT</label>
                           <select
+                            id={`rule-sev-${idx}`}
                             value={rule.severity}
                             onChange={(e) => handleRuleChange(idx, "severity", e.target.value)}
                             className="w-full rounded-md border border-slate-800 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"

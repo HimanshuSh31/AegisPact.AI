@@ -468,8 +468,9 @@ export default function AuditDetailClient() {
             
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-400 mb-1.5">New Verdict</label>
+                <label htmlFor="override-verdict-select" className="block text-xs font-semibold text-slate-400 mb-1.5">New Verdict</label>
                 <select
+                  id="override-verdict-select"
                   value={overrideVerdict}
                   onChange={(e) => setOverrideVerdict(e.target.value)}
                   className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
@@ -482,8 +483,9 @@ export default function AuditDetailClient() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-400 mb-1.5">Auditor Reason / Justification</label>
+                <label htmlFor="override-explanation-input" className="block text-xs font-semibold text-slate-400 mb-1.5">Auditor Reason / Justification</label>
                 <textarea
+                  id="override-explanation-input"
                   value={overrideExplanation}
                   onChange={(e) => setOverrideExplanation(e.target.value)}
                   placeholder="State the exception justification or redline revision..."

@@ -144,8 +144,9 @@ export default function SchedulerPage() {
 
             <form onSubmit={handleCreate} className="space-y-6">
               <div className="space-y-2">
-                <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Select Contract</label>
+                <label htmlFor="sched-doc-select" className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Select Contract</label>
                 <select
+                  id="sched-doc-select"
                   value={selectedDocId}
                   onChange={(e) => setSelectedDocId(e.target.value)}
                   className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-4 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
@@ -159,8 +160,9 @@ export default function SchedulerPage() {
               </div>
 
               <div className="space-y-2">
-                <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Select Policy Framework</label>
+                <label htmlFor="sched-fw-select" className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Select Policy Framework</label>
                 <select
+                  id="sched-fw-select"
                   value={selectedFwId}
                   onChange={(e) => setSelectedFwId(e.target.value)}
                   className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-4 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
@@ -174,8 +176,9 @@ export default function SchedulerPage() {
               </div>
 
               <div className="space-y-2">
-                <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Audit Frequency</label>
+                <label htmlFor="sched-cron-select" className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Audit Frequency</label>
                 <select
+                  id="sched-cron-select"
                   value={cronExpression}
                   onChange={(e) => setCronExpression(e.target.value)}
                   className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-4 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"

@@ -22,6 +22,7 @@ interface DemoChunk {
 
 interface DemoState {
   user: User;
+  teamUsers?: User[];
   documents: Document[];
   frameworks: Framework[];
   jobs: AuditJob[];
@@ -39,7 +40,26 @@ function buildInitialState(): DemoState {
       full_name: "Demo Legal Auditor",
       organization_id: 1,
       is_admin: true,
+      is_active: true,
     },
+    teamUsers: [
+      {
+        id: 1,
+        email: "demo@aegispact.ai",
+        full_name: "Demo Legal Auditor",
+        organization_id: 1,
+        is_admin: true,
+        is_active: true,
+      },
+      {
+        id: 2,
+        email: "reviewer@aegispact.ai",
+        full_name: "Sarah Legal Reviewer",
+        organization_id: 1,
+        is_admin: false,
+        is_active: true,
+      },
+    ],
     documents: [
       {
         id: 1,
@@ -738,5 +758,76 @@ export const DemoStore = {
     st.schedules = st.schedules.filter((s) => s.id !== id);
     saveState(st);
     return { status: "success", message: `Schedule #${id} deleted.` };
+  },
+
+  listUsers: (): User[] => {
+    const st = loadState();
+    if (!Array.isArray(st.teamUsers) || st.teamUsers.length === 0) {
+      st.teamUsers = [
+        { ...st.user, is_active: true },
+        {
+          id: 2,
+          email: "reviewer@aegispact.ai",
+          full_name: "Sarah Legal Reviewer",
+          organization_id: 1,
+          is_admin: false,
+          is_active: true,
+        },
+      ];
+      saveState(st);
+    }
+    return [...st.teamUsers];
+  },
+
+  createUser: (data: { email: string; password: string; full_name: string; is_admin: boolean }): User => {
+    const st = loadState();
+    const list = DemoStore.listUsers();
+    const cleanEmail = data.email.trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cleanEmail)) {
+      throw { error: "ValidationError", message: "Invalid email address format.", status_code: 422, request_id: "demo", path: "/users" };
+    }
+    if (data.password.length < 8) {
+      throw { error: "ValidationError", message: "Password must be at least 8 characters long.", status_code: 422, request_id: "demo", path: "/users" };
+    }
+    if (list.some((u) => u.email.toLowerCase() === cleanEmail)) {
+      throw { error: "BadRequest", message: "Email already registered", status_code: 400, request_id: "demo", path: "/users" };
+    }
+    const member: User = {
+      id: ++st.nextId,
+      email: cleanEmail,
+      full_name: data.full_name.trim(),
+      organization_id: st.user.organization_id,
+      is_admin: data.is_admin,
+      is_active: true,
+    };
+    st.teamUsers = [...list, member];
+    saveState(st);
+    return member;
+  },
+
+  updateUser: (id: number, data: { is_active?: boolean; is_admin?: boolean }): User => {
+    const st = loadState();
+    const list = DemoStore.listUsers();
+    const idx = list.findIndex((u) => u.id === id);
+    if (idx === -1) {
+      throw { error: "NotFound", message: "User not found", status_code: 404, request_id: "demo", path: `/users/${id}` };
+    }
+    if (id === st.user.id) {
+      if (data.is_active === false) {
+        throw { error: "BadRequest", message: "Admins cannot deactivate their own account.", status_code: 400, request_id: "demo", path: `/users/${id}` };
+      }
+      if (data.is_admin === false) {
+        throw { error: "BadRequest", message: "Admins cannot remove their own administrator role.", status_code: 400, request_id: "demo", path: `/users/${id}` };
+      }
+    }
+    const updated: User = {
+      ...list[idx],
+      ...(data.is_active !== undefined ? { is_active: data.is_active } : {}),
+      ...(data.is_admin !== undefined ? { is_admin: data.is_admin } : {}),
+    };
+    list[idx] = updated;
+    st.teamUsers = list;
+    saveState(st);
+    return updated;
   },
 };

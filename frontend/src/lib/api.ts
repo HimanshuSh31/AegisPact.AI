@@ -34,6 +34,7 @@ export interface User {
   full_name: string;
   organization_id: number;
   is_admin: boolean;
+  is_active?: boolean;
 }
 
 export interface Document {
@@ -649,5 +650,44 @@ export const schedulesApi = {
   delete: (id: number): Promise<{ status: string; message: string }> => {
     if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.deleteSchedule(id));
     return apiFetch(`/schedules/${id}`, { method: "DELETE" });
+  },
+};
+
+// ─── Organization Team API (Admin only) ──────────────────
+
+export const usersApi = {
+  list: async (): Promise<User[]> => {
+    if (DemoStore.isEnabled()) return DemoStore.listUsers();
+    const all: User[] = [];
+    for (let page = 1; page <= 20; page++) {
+      const batch = await apiFetch<User[]>(`/users?page=${page}&limit=100`);
+      all.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return all;
+  },
+
+  create: (data: {
+    email: string;
+    password: string;
+    full_name: string;
+    is_admin: boolean;
+  }): Promise<User> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.createUser(data));
+    return apiFetch("/users", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  },
+
+  update: (
+    id: number,
+    data: { is_active?: boolean; is_admin?: boolean }
+  ): Promise<User> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.updateUser(id, data));
+    return apiFetch(`/users/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    });
   },
 };

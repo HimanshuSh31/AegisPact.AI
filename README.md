@@ -243,7 +243,7 @@ All endpoints are versioned under `/api/v1/`. Interactive docs at **http://local
 | `POST` | `/api/v1/auth/token` | Login and obtain JWT access token (sets HttpOnly refresh cookie) |
 | `POST` | `/api/v1/auth/refresh` | Rotate and issue new access/refresh tokens using HttpOnly cookie |
 | `POST` | `/api/v1/auth/logout` | Logout user and clear HttpOnly refresh cookie |
-| `POST` | `/api/v1/auth/change-password` | Update the authenticated user's password |
+| `POST` | `/api/v1/auth/change-password` | Update password, increment `token_version` to invalidate prior sessions, and rotate tokens |
 | `GET` | `/api/v1/users` | List members in the current organization (Admin only) |
 | `POST` | `/api/v1/users` | Add a team member to the current organization (Admin only) |
 | `PATCH` | `/api/v1/users/{id}` | Activate/deactivate or update admin role for org member (Admin only) |
@@ -272,8 +272,9 @@ All endpoints are versioned under `/api/v1/`. Interactive docs at **http://local
 | `GET` | `/api/v1/audits/{id}/stream` | Authenticated SSE real-time progress stream (`Authorization: Bearer` or `?token=`) |
 | `WS` | `/api/v1/ws/audit/{job_id}` | Authenticated WebSocket live updates (`?token=` or `Authorization: Bearer`) |
 | `POST` | `/api/v1/schedules` | Create recurring contract compliance audit cron schedule |
-| `GET` | `/api/v1/schedules` | List active recurring audit cron schedules |
-| `DELETE` | `/api/v1/schedules/{id}` | Delete active recurring audit schedule |
+| `GET` | `/api/v1/schedules` | List active & paused recurring audit cron schedules |
+| `PATCH` | `/api/v1/schedules/{id}` | Pause, resume, or update the cron frequency of a schedule (Admin only) |
+| `DELETE` | `/api/v1/schedules/{id}` | Delete recurring audit schedule |
 | `GET` | `/api/v1/health` | Health check (DB + Redis + Qdrant probes, internal URLs redacted) |
 | `GET` | `/metrics` | Prometheus exposition scraper endpoint (optional `Bearer <METRICS_TOKEN>` auth) |
 
@@ -384,6 +385,8 @@ AegisPact.AI/
 │       │   ├── frameworks-builder/page.tsx # Custom framework builder
 │       │   ├── scheduler/page.tsx       # Cron audit scheduler & exports
 │       │   └── team/page.tsx            # Organization team & RBAC manager
+│       ├── components/
+│       │   └── SubpageHeader.tsx        # Shared navigation header & Demo Mode banner
 │       └── lib/
 │           ├── api.ts                   # Typed API client
 │           ├── auth.ts                  # Auth hook, token store & Demo Mode toggle

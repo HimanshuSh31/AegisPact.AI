@@ -3,11 +3,12 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import {
-  Shield, ArrowLeft, CheckCircle2, XCircle, AlertTriangle,
+  Shield, CheckCircle2, XCircle, AlertTriangle,
   MinusCircle, BarChart3, FileText, Clock, Loader2,
   Activity, BookOpen, ChevronDown, ChevronUp
 } from "lucide-react";
-import { DASHBOARD_HREF, auditsApi, documentsApi, frameworksApi, parseUtcDate, type AuditJob, type AuditFinding, type Document, type Framework } from "@/lib/api";
+import { auditsApi, documentsApi, frameworksApi, parseUtcDate, type AuditJob, type AuditFinding, type Document, type Framework } from "@/lib/api";
+import { SubpageHeader } from "@/components/SubpageHeader";
 import { useAuth } from "@/lib/auth";
 import { AuditHeaderSkeleton, FindingCardSkeleton } from "@/lib/skeletons";
 import { useToast } from "@/lib/toast";
@@ -293,43 +294,35 @@ export default function AuditDetailClient() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="sticky top-0 z-30 flex items-center gap-4 border-b border-slate-900 bg-slate-950/80 backdrop-blur-xl px-6 py-4">
-        <a
-          href={DASHBOARD_HREF}
-          className="flex items-center gap-2 text-slate-400 hover:text-white transition-colors text-sm"
-        >
-          <ArrowLeft className="h-4 w-4" /> Dashboard
-        </a>
-        <div className="h-4 w-px bg-slate-800" />
-        <div className="flex items-center gap-2">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600/20 border border-indigo-900/40">
-            <Shield className="h-4 w-4 text-indigo-400" />
+      <SubpageHeader
+        title={isValidJobId ? `Audit Job #${jobId}` : "Audit Scorecard"}
+        icon={<Shield className="h-4 w-4 text-indigo-400" />}
+        onDemoReset={load}
+        rightContent={
+          <div className="flex items-center gap-2">
+            {job && (
+              <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                job.status === "COMPLETED"
+                  ? "border-emerald-900/40 bg-emerald-950/40 text-emerald-400"
+                  : "border-amber-900/30 bg-amber-950/30 text-amber-400"
+              }`}>
+                {job.status}
+              </span>
+            )}
+            {job && job.status === "COMPLETED" && (
+              <button
+                type="button"
+                onClick={handleDownloadPDF}
+                disabled={downloadingPDF}
+                className="flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 text-white px-3 py-1.5 text-xs font-bold transition-colors shadow-lg"
+              >
+                {downloadingPDF ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileText className="h-3.5 w-3.5" />}
+                Download PDF
+              </button>
+            )}
           </div>
-          <span className="text-sm font-semibold text-slate-200">
-            {isValidJobId ? `Audit Job #${jobId}` : "Audit Scorecard"}
-          </span>
-          {job && (
-            <span className={`ml-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
-              job.status === "COMPLETED"
-                ? "border-emerald-900/40 bg-emerald-950/40 text-emerald-400"
-                : "border-amber-900/30 bg-amber-950/30 text-amber-400"
-            }`}>
-              {job.status}
-            </span>
-          )}
-        </div>
-        
-        {job && job.status === "COMPLETED" && (
-          <button
-            onClick={handleDownloadPDF}
-            disabled={downloadingPDF}
-            className="ml-auto flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 text-white px-3.5 py-2 text-xs font-bold transition-colors shadow-lg"
-          >
-            {downloadingPDF ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileText className="h-3.5 w-3.5" />}
-            Download PDF Report
-          </button>
-        )}
-      </header>
+        }
+      />
 
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
         {loading ? (
@@ -338,7 +331,7 @@ export default function AuditDetailClient() {
           <div className="text-center py-16 rounded-xl border border-slate-900 bg-slate-900/20 space-y-3">
             <AlertTriangle className="h-10 w-10 text-amber-400 mx-auto" />
             <p className="text-sm font-semibold text-slate-200">Invalid or missing audit job ID</p>
-            <a href={DASHBOARD_HREF} className="inline-block text-xs font-semibold text-indigo-400 hover:text-indigo-300">
+            <a href="/" className="inline-block text-xs font-semibold text-indigo-400 hover:text-indigo-300">
               Return to Dashboard
             </a>
           </div>

@@ -42,6 +42,7 @@ class User(SQLModel, table=True):
     full_name: str
     is_active: bool = Field(default=True)
     is_admin: bool = Field(default=False)
+    token_version: int = Field(default=1)
     organization_id: int = Field(foreign_key="organization.id", index=True)
     created_at: datetime = Field(default_factory=utc_now)
 
@@ -288,6 +289,7 @@ class AuditSchedule(SQLModel, table=True):
     document_id: int = Field(foreign_key="document.id", index=True)
     framework_id: int = Field(foreign_key="compliance_framework.id", index=True)
     cron_expression: str = Field(default="0 0 * * *")  # cron scheduler string
+    is_active: bool = Field(default=True)
     next_run_at: datetime = Field(default_factory=utc_now)
     created_at: datetime = Field(default_factory=utc_now)
 
@@ -296,6 +298,11 @@ class AuditScheduleCreate(SQLModel):
     document_id: int
     framework_id: int
     cron_expression: str = "0 0 * * *"
+
+
+class AuditScheduleUpdate(SQLModel):
+    cron_expression: Optional[str] = None
+    is_active: Optional[bool] = None
 
 
 class FrameworkUpdate(SQLModel):

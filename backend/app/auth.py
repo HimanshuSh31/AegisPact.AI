@@ -157,6 +157,7 @@ async def get_current_user(
         user_id: int = payload.get("user_id")
         token_type: str = payload.get("type")
         jti: Optional[str] = payload.get("jti")
+        token_ver = payload.get("tv")
         if email is None or user_id is None or token_type != "access":
             raise credentials_exception
         if await is_token_revoked(jti):
@@ -168,6 +169,8 @@ async def get_current_user(
     result = await db.execute(select(User).where(User.id == token_data.user_id))
     user = result.scalar_one_or_none()
     if user is None or not user.is_active:
+        raise credentials_exception
+    if token_ver is not None and token_ver != user.token_version:
         raise credentials_exception
     return user
 

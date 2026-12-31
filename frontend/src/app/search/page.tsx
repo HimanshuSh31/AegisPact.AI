@@ -3,10 +3,11 @@
 import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
-  Shield, ArrowLeft, Search, FileText, Loader2,
+  Shield, Search, FileText, Loader2,
   AlertCircle, HelpCircle, ArrowRight
 } from "lucide-react";
-import { DASHBOARD_HREF, documentsApi, type Document } from "@/lib/api";
+import { documentsApi, type Document } from "@/lib/api";
+import { SubpageHeader } from "@/components/SubpageHeader";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
 
@@ -78,23 +79,11 @@ export default function SearchExplorerPage() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       {/* Top nav */}
-      <header className="sticky top-0 z-30 flex items-center gap-4 border-b border-slate-900 bg-slate-950/80 backdrop-blur-xl px-6 py-4">
-        <a
-          href={DASHBOARD_HREF}
-          className="flex items-center gap-2 text-slate-400 hover:text-white transition-colors text-sm"
-        >
-          <ArrowLeft className="h-4 w-4" /> Dashboard
-        </a>
-        <div className="h-4 w-px bg-slate-800" />
-        <div className="flex items-center gap-2">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600/20 border border-indigo-900/40">
-            <Search className="h-4 w-4 text-indigo-400" />
-          </div>
-          <span className="text-sm font-semibold text-slate-200">
-            RAG Citations Explorer
-          </span>
-        </div>
-      </header>
+      <SubpageHeader
+        title="RAG Citations Explorer"
+        icon={<Search className="h-4 w-4 text-indigo-400" />}
+        currentPath="/search"
+      />
 
       <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
         {/* Search controls */}

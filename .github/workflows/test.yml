@@ -41,6 +41,23 @@ jobs:
           pytest tests/test_polish.py -v
           pytest tests/test_scheduler_exports.py -v
 
+  docker-build-check:
+    name: Docker Compose & Image Build Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Validate Docker Compose config
+        run: docker compose config -q
+
+      - name: Build backend API image
+        run: docker build -t aegispact-api:ci -f backend/Dockerfile backend
+
+      - name: Build frontend static image
+        run: docker build -t aegispact-frontend:ci -f frontend/Dockerfile frontend
+
   frontend-lint:
     name: Frontend Type Check & Lint
     runs-on: ubuntu-latest

@@ -3,7 +3,6 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import {
-  ArrowLeft,
   Users,
   UserPlus,
   Shield,
@@ -15,7 +14,8 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
-import { DASHBOARD_HREF, authApi, usersApi, type User } from "@/lib/api";
+import { authApi, usersApi, type User } from "@/lib/api";
+import { SubpageHeader } from "@/components/SubpageHeader";
 
 export default function TeamPage() {
   const router = useRouter();
@@ -136,23 +136,12 @@ export default function TeamPage() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="sticky top-0 z-30 flex items-center gap-4 border-b border-slate-900 bg-slate-950/80 backdrop-blur-xl px-6 py-4">
-        <a
-          href={DASHBOARD_HREF}
-          className="flex items-center gap-2 text-slate-400 hover:text-white transition-colors text-sm"
-        >
-          <ArrowLeft className="h-4 w-4" /> Dashboard
-        </a>
-        <div className="h-4 w-px bg-slate-800" />
-        <div className="flex items-center gap-2">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600/20 border border-indigo-900/40">
-            <Users className="h-4 w-4 text-indigo-400" />
-          </div>
-          <span className="text-sm font-semibold text-slate-200">
-            Team &amp; Access Management
-          </span>
-        </div>
-      </header>
+      <SubpageHeader
+        title="Team & Access Management"
+        icon={<Users className="h-4 w-4 text-indigo-400" />}
+        currentPath="/team"
+        onDemoReset={loadMembers}
+      />
 
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 grid gap-8 lg:grid-cols-12">
         {/* Invite Member Form */}

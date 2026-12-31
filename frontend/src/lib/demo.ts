@@ -759,7 +759,8 @@ export const DemoStore = {
     triggerDownloadBlob(blob, "aegispact-compliance-logs.csv");
   },
 
-  listSchedules: (): AuditSchedule[] => [...loadState().schedules],
+  listSchedules: (): AuditSchedule[] =>
+    loadState().schedules.map((s) => ({ ...s, is_active: s.is_active !== false })),
   createSchedule: (data: { document_id: number; framework_id: number; cron_expression: string }): AuditSchedule => {
     const st = loadState();
     const sched: AuditSchedule = {
@@ -767,12 +768,30 @@ export const DemoStore = {
       document_id: data.document_id,
       framework_id: data.framework_id,
       cron_expression: data.cron_expression,
+      is_active: true,
       next_run_at: new Date(Date.now() + 3600_000).toISOString(),
       created_at: new Date().toISOString(),
     };
     st.schedules.unshift(sched);
     saveState(st);
     return sched;
+  },
+  updateSchedule: (id: number, data: { cron_expression?: string; is_active?: boolean }): AuditSchedule => {
+    const st = loadState();
+    const idx = st.schedules.findIndex((s) => s.id === id);
+    if (idx === -1) {
+      throw { error: "NotFound", message: "Schedule not found", status_code: 404, request_id: "demo", path: `/schedules/${id}` };
+    }
+    const current = st.schedules[idx];
+    const updated: AuditSchedule = {
+      ...current,
+      cron_expression: data.cron_expression ?? current.cron_expression,
+      is_active: data.is_active !== undefined ? data.is_active : (current.is_active !== false),
+      next_run_at: data.cron_expression ? new Date(Date.now() + 3600_000).toISOString() : current.next_run_at,
+    };
+    st.schedules[idx] = updated;
+    saveState(st);
+    return updated;
   },
   deleteSchedule: (id: number): { status: string; message: string } => {
     const st = loadState();

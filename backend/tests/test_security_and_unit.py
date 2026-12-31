@@ -560,6 +560,19 @@ async def _run_security_endpoint_checks():
                     headers=hdr_reviewer,
                 )
                 assert ok_pw_change.status_code == 200
+                new_reviewer_token = ok_pw_change.json().get("access_token")
+                assert new_reviewer_token
+
+                # Prior access token must be rejected after password change (token_version incremented)
+                stale_docs = await client.get("/api/v1/documents", headers=hdr_reviewer)
+                assert stale_docs.status_code == 401
+                stale_sse = await client.get(f"/api/v1/audits/{sse_job_id}/stream", headers=hdr_reviewer)
+                assert stale_sse.status_code == 401
+
+                # Freshly issued token returned by change-password stays valid
+                hdr_reviewer_new = {"Authorization": f"Bearer {new_reviewer_token}"}
+                fresh_docs = await client.get("/api/v1/documents", headers=hdr_reviewer_new)
+                assert fresh_docs.status_code == 200
 
                 old_pw_login = await client.post(
                     "/api/v1/auth/token",
@@ -648,7 +661,62 @@ async def _run_security_endpoint_checks():
                 missing_audit = await client.get(f"/api/v1/audits/{retry_job_id}", headers=hdr_a)
                 assert missing_audit.status_code == 404
 
-                # 10. Logout revokes Bearer token across regular & SSE endpoints
+                # 10. Schedule pause, resume, cron edit & RBAC checks
+                sched_create = await client.post(
+                    "/api/v1/schedules",
+                    json={
+                        "document_id": sse_doc.id,
+                        "framework_id": sse_fw.id,
+                        "cron_expression": "hourly",
+                    },
+                    headers=hdr_a,
+                )
+                assert sched_create.status_code == 200, sched_create.text
+                sched_id = sched_create.json()["id"]
+                assert sched_create.json()["is_active"] is True
+
+                non_admin_sched_patch = await client.patch(
+                    f"/api/v1/schedules/{sched_id}",
+                    json={"is_active": False},
+                    headers=hdr_member,
+                )
+                assert non_admin_sched_patch.status_code == 403
+
+                cross_sched_patch = await client.patch(
+                    f"/api/v1/schedules/{sched_id}",
+                    json={"is_active": False},
+                    headers=hdr_b,
+                )
+                assert cross_sched_patch.status_code == 403
+
+                pause_sched = await client.patch(
+                    f"/api/v1/schedules/{sched_id}",
+                    json={"is_active": False},
+                    headers=hdr_a,
+                )
+                assert pause_sched.status_code == 200
+                assert pause_sched.json()["is_active"] is False
+
+                bad_cron_patch = await client.patch(
+                    f"/api/v1/schedules/{sched_id}",
+                    json={"cron_expression": "not-valid-cron"},
+                    headers=hdr_a,
+                )
+                assert bad_cron_patch.status_code == 400
+
+                edit_resume_sched = await client.patch(
+                    f"/api/v1/schedules/{sched_id}",
+                    json={"cron_expression": "daily", "is_active": True},
+                    headers=hdr_a,
+                )
+                assert edit_resume_sched.status_code == 200
+                assert edit_resume_sched.json()["cron_expression"] == "daily"
+                assert edit_resume_sched.json()["is_active"] is True
+
+                del_sched = await client.delete(f"/api/v1/schedules/{sched_id}", headers=hdr_a)
+                assert del_sched.status_code == 200
+
+                # 11. Logout revokes Bearer token across regular & SSE endpoints
                 logout_res = await client.post("/api/v1/auth/logout", headers=hdr_a)
                 assert logout_res.status_code == 200
 

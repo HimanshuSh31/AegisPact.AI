@@ -3,10 +3,11 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
-  Shield, ArrowLeft, MessageSquare, Send, Loader2,
+  Shield, MessageSquare, Send, Loader2,
   BookOpen, HelpCircle, FileText, CheckCircle2
 } from "lucide-react";
-import { DASHBOARD_HREF, documentsApi, type Document } from "@/lib/api";
+import { documentsApi, type Document } from "@/lib/api";
+import { SubpageHeader } from "@/components/SubpageHeader";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
 
@@ -112,23 +113,11 @@ export default function ContractChatPage() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       {/* Top nav */}
-      <header className="flex items-center gap-4 border-b border-slate-900 bg-slate-950/80 backdrop-blur-xl px-6 py-4 shrink-0">
-        <a
-          href={DASHBOARD_HREF}
-          className="flex items-center gap-2 text-slate-400 hover:text-white transition-colors text-sm"
-        >
-          <ArrowLeft className="h-4 w-4" /> Dashboard
-        </a>
-        <div className="h-4 w-px bg-slate-800" />
-        <div className="flex items-center gap-2">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600/20 border border-indigo-900/40">
-            <MessageSquare className="h-4 w-4 text-indigo-400" />
-          </div>
-          <span className="text-sm font-semibold text-slate-200">
-            Conversational RAG Chat
-          </span>
-        </div>
-      </header>
+      <SubpageHeader
+        title="Conversational RAG Chat"
+        icon={<MessageSquare className="h-4 w-4 text-indigo-400" />}
+        currentPath="/chat"
+      />
 
       {/* Main chat workspace split layout */}
       <div className="flex-1 flex overflow-hidden min-h-0">

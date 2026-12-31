@@ -329,17 +329,21 @@ export const authApi = {
     return apiFetch("/auth/logout", { method: "POST" });
   },
 
-  changePassword: (
+  changePassword: async (
     current_password: string,
     new_password: string
-  ): Promise<{ status: string; message: string }> => {
+  ): Promise<{ status: string; message: string; access_token?: string }> => {
     if (DemoStore.isEnabled()) {
-      return Promise.resolve(DemoStore.changePassword(current_password, new_password));
+      return DemoStore.changePassword(current_password, new_password);
     }
-    return apiFetch("/auth/change-password", {
+    const res = await apiFetch<{ status: string; message: string; access_token?: string }>("/auth/change-password", {
       method: "POST",
       body: JSON.stringify({ current_password, new_password }),
     });
+    if (res.access_token) {
+      TokenStore.set(res.access_token);
+    }
+    return res;
   },
 };
 
@@ -669,6 +673,7 @@ export interface AuditSchedule {
   document_id: number;
   framework_id: number;
   cron_expression: string;
+  is_active?: boolean;
   next_run_at: string;
   created_at: string;
 }
@@ -683,6 +688,14 @@ export const schedulesApi = {
     if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.createSchedule(data));
     return apiFetch("/schedules", {
       method: "POST",
+      body: JSON.stringify(data),
+    });
+  },
+
+  update: (id: number, data: { cron_expression?: string; is_active?: boolean }): Promise<AuditSchedule> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.updateSchedule(id, data));
+    return apiFetch(`/schedules/${id}`, {
+      method: "PATCH",
       body: JSON.stringify(data),
     });
   },

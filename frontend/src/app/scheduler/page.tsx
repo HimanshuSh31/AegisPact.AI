@@ -3,13 +3,14 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import {
-  Shield, ArrowLeft, Clock, Calendar, Trash2, Plus, Loader2,
-  FileText, CheckCircle2, Play, BookOpen, AlertTriangle
+  Shield, Clock, Calendar, Trash2, Plus, Loader2,
+  FileText, CheckCircle2, Play, Pause, BookOpen, AlertTriangle
 } from "lucide-react";
 import {
-  DASHBOARD_HREF, schedulesApi, documentsApi, frameworksApi, parseUtcDate,
+  schedulesApi, documentsApi, frameworksApi, parseUtcDate,
   type AuditSchedule, type Document, type Framework
 } from "@/lib/api";
+import { SubpageHeader } from "@/components/SubpageHeader";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
 
@@ -93,6 +94,26 @@ export default function SchedulerPage() {
     }
   };
 
+  const handleUpdateSchedule = async (
+    id: number,
+    patch: { is_active?: boolean; cron_expression?: string }
+  ) => {
+    try {
+      const updated = await schedulesApi.update(id, patch);
+      setSchedules((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      if (patch.is_active !== undefined) {
+        toastSuccess(
+          patch.is_active ? "Schedule Resumed" : "Schedule Paused",
+          `Schedule #${id} is now ${patch.is_active ? "active" : "paused"}.`
+        );
+      } else {
+        toastSuccess("Schedule Updated", `Frequency updated for schedule #${id}.`);
+      }
+    } catch (e: any) {
+      toastError("Update Failed", e?.message || "Administrator privileges required.");
+    }
+  };
+
   if (authLoading || loading) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center">
@@ -108,23 +129,12 @@ export default function SchedulerPage() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       {/* Top nav */}
-      <header className="flex items-center gap-4 border-b border-slate-900 bg-slate-950/80 backdrop-blur-xl px-6 py-4 shrink-0">
-        <a
-          href={DASHBOARD_HREF}
-          className="flex items-center gap-2 text-slate-400 hover:text-white transition-colors text-sm"
-        >
-          <ArrowLeft className="h-4 w-4" /> Dashboard
-        </a>
-        <div className="h-4 w-px bg-slate-800" />
-        <div className="flex items-center gap-2">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600/20 border border-indigo-900/40">
-            <Clock className="h-4 w-4 text-indigo-400" />
-          </div>
-          <span className="text-sm font-semibold text-slate-200">
-            Audit Cron Scheduler
-          </span>
-        </div>
-      </header>
+      <SubpageHeader
+        title="Audit Cron Scheduler"
+        icon={<Clock className="h-4 w-4 text-indigo-400" />}
+        currentPath="/scheduler"
+        onDemoReset={loadData}
+      />
 
       {/* Main Container Split View */}
       <div className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 grid grid-cols-1 lg:grid-cols-12 gap-8 overflow-y-auto">
@@ -226,26 +236,66 @@ export default function SchedulerPage() {
                   const docName = docMap.get(s.document_id) || `Contract #${s.document_id}`;
                   const fwName = fwMap.get(s.framework_id) || `Framework #${s.framework_id}`;
                   const nextRun = parseUtcDate(s.next_run_at).toLocaleString();
+                  const isActive = s.is_active !== false;
                   
                   return (
                     <div key={s.id} className="rounded-lg border border-slate-900 bg-slate-900/10 p-4 space-y-3 relative group">
-                      <div className="pr-12 space-y-1">
-                        <span className="text-[10px] font-bold text-indigo-400 uppercase tracking-wider font-mono">
-                          Schedule #{s.id} — Frequency: {s.cron_expression.toUpperCase()}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="space-y-1">
+                          <span className="text-[10px] font-bold text-indigo-400 uppercase tracking-wider font-mono">
+                            Schedule #{s.id} — Frequency: {s.cron_expression.toUpperCase()}
+                          </span>
+                          <h4 className="text-sm font-bold text-white leading-normal">{docName}</h4>
+                          <p className="text-xs text-slate-400 leading-normal">Policy framework: <span className="font-semibold">{fwName}</span></p>
+                        </div>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase border ${
+                            isActive
+                              ? "bg-emerald-950/50 text-emerald-400 border-emerald-900/40"
+                              : "bg-amber-950/50 text-amber-400 border-amber-900/40"
+                          }`}
+                        >
+                          {isActive ? "Active" : "Paused"}
                         </span>
-                        <h4 className="text-sm font-bold text-white leading-normal">{docName}</h4>
-                        <p className="text-xs text-slate-400 leading-normal">Policy framework: <span className="font-semibold">{fwName}</span></p>
                       </div>
 
-                      <div className="flex items-center justify-between pt-2 border-t border-slate-900/60 text-[10px] text-slate-500">
-                        <span>Next Run: <span className="text-slate-300 font-semibold">{nextRun}</span></span>
-                        <button
-                          onClick={() => handleDelete(s.id)}
-                          className="text-slate-500 hover:text-red-400 transition-colors"
-                          title="Delete Schedule"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-900/60 text-[10px] text-slate-500">
+                        <span>Next Run: <span className="text-slate-300 font-semibold">{isActive ? nextRun : "Paused"}</span></span>
+                        <div className="flex items-center gap-2">
+                          <label htmlFor={`sched-freq-${s.id}`} className="sr-only">Update schedule #{s.id} frequency</label>
+                          <select
+                            id={`sched-freq-${s.id}`}
+                            value={["hourly", "daily", "weekly"].includes(s.cron_expression) ? s.cron_expression : ""}
+                            onChange={(e) => {
+                              if (e.target.value) handleUpdateSchedule(s.id, { cron_expression: e.target.value });
+                            }}
+                            className="rounded border border-slate-800 bg-slate-950 px-2 py-1 text-[10px] text-slate-300 focus:border-indigo-500 focus:outline-none"
+                          >
+                            {!["hourly", "daily", "weekly"].includes(s.cron_expression) && (
+                              <option value="">Custom ({s.cron_expression})</option>
+                            )}
+                            <option value="hourly">Hourly</option>
+                            <option value="daily">Daily</option>
+                            <option value="weekly">Weekly</option>
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateSchedule(s.id, { is_active: !isActive })}
+                            className="inline-flex items-center gap-1 rounded border border-slate-800 px-2 py-1 text-[10px] font-semibold text-slate-300 hover:text-white hover:border-indigo-700/60 transition-colors"
+                          >
+                            {isActive ? <Pause className="h-3 w-3 text-amber-400" /> : <Play className="h-3 w-3 text-emerald-400" />}
+                            {isActive ? "Pause" : "Resume"}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Delete schedule ${s.id}`}
+                            onClick={() => handleDelete(s.id)}
+                            className="p-1 text-slate-500 hover:text-red-400 transition-colors"
+                            title="Delete Schedule"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );

@@ -36,7 +36,7 @@ from app.logger import get_logger
 from app.models import (
     User, Organization, Document, ComplianceFramework, AuditJob, AuditFinding,
     UserCreate, UserRead, Token, FrameworkCreate, AuditJobCreate, AuditJobBatchCreate, JobStatus, DocumentRead,
-    AuditFindingOverride, FindingStatus, AuditSchedule, AuditScheduleCreate, FrameworkUpdate,
+    AuditFindingOverride, FindingStatus, AuditSchedule, AuditScheduleCreate, AuditScheduleUpdate, FrameworkUpdate,
     TeamMemberCreate, TeamMemberUpdate, PasswordChangeRequest,
 )
 from jose import jwt, JWTError
@@ -94,7 +94,10 @@ async def cron_scheduler_loop():
         try:
             now = utc_now()
             async with async_session_maker() as db:
-                stmt = select(AuditSchedule).where(AuditSchedule.next_run_at <= now)
+                stmt = select(AuditSchedule).where(
+                    AuditSchedule.is_active == True,
+                    AuditSchedule.next_run_at <= now,
+                )
                 bind = db.get_bind()
                 if bind is not None and bind.dialect.name == "postgresql":
                     stmt = stmt.with_for_update(skip_locked=True)
@@ -575,8 +578,8 @@ async def login_for_access_token(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account is disabled",
         )
-    access_token = create_access_token(data={"sub": user.email, "user_id": user.id})
-    refresh_token = create_refresh_token(data={"sub": user.email, "user_id": user.id})
+    access_token = create_access_token(data={"sub": user.email, "user_id": user.id, "tv": user.token_version})
+    refresh_token = create_refresh_token(data={"sub": user.email, "user_id": user.id, "tv": user.token_version})
 
     response.set_cookie(
         key="refresh_token",
@@ -624,6 +627,7 @@ async def refresh_access_token(
         token_type: str = payload.get("type")
         jti: Optional[str] = payload.get("jti")
         exp: Optional[int] = payload.get("exp")
+        token_ver = payload.get("tv")
         if email is None or user_id is None or token_type != "refresh" or await is_token_revoked(jti):
             raise HTTPException(status_code=401, detail="Invalid refresh token")
     except JWTError:
@@ -633,11 +637,13 @@ async def refresh_access_token(
     user = (await db.execute(stmt)).scalar_one_or_none()
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found or inactive")
+    if token_ver is not None and token_ver != user.token_version:
+        raise HTTPException(status_code=401, detail="Session invalidated; please log in again")
 
     await revoke_token(jti, exp)
 
-    new_access_token = create_access_token(data={"sub": user.email, "user_id": user.id})
-    new_refresh_token = create_refresh_token(data={"sub": user.email, "user_id": user.id})
+    new_access_token = create_access_token(data={"sub": user.email, "user_id": user.id, "tv": user.token_version})
+    new_refresh_token = create_refresh_token(data={"sub": user.email, "user_id": user.id, "tv": user.token_version})
 
     response.set_cookie(
         key="refresh_token",
@@ -703,9 +709,32 @@ async def change_password(
         raise HTTPException(status_code=400, detail="New password must differ from current password.")
 
     current_user.hashed_password = get_password_hash(payload.new_password)
+    current_user.token_version = (current_user.token_version or 1) + 1
     db.add(current_user)
     await db.commit()
-    return {"status": "success", "message": "Password updated successfully."}
+    await db.refresh(current_user)
+
+    new_access_token = create_access_token(
+        data={"sub": current_user.email, "user_id": current_user.id, "tv": current_user.token_version}
+    )
+    new_refresh_token = create_refresh_token(
+        data={"sub": current_user.email, "user_id": current_user.id, "tv": current_user.token_version}
+    )
+    response.set_cookie(
+        key="refresh_token",
+        value=new_refresh_token,
+        httponly=True,
+        max_age=7 * 24 * 60 * 60,
+        expires=7 * 24 * 60 * 60,
+        samesite=settings.COOKIE_SAMESITE,
+        secure=settings.COOKIE_SECURE,
+    )
+    return {
+        "status": "success",
+        "message": "Password updated successfully.",
+        "access_token": new_access_token,
+        "token_type": "bearer",
+    }
 
 
 # ---------------------------------------------------------
@@ -1751,6 +1780,7 @@ async def stream_audit_progress(
         user_id: Optional[int] = payload.get("user_id")
         token_type: Optional[str] = payload.get("type")
         jti: Optional[str] = payload.get("jti")
+        token_ver = payload.get("tv")
         if email is None or user_id is None or token_type != "access" or await is_token_revoked(jti):
             raise HTTPException(status_code=401, detail="Could not validate credentials")
     except JWTError:
@@ -1759,6 +1789,8 @@ async def stream_audit_progress(
     user_res = await db.execute(select(User).where(User.id == user_id))
     user = user_res.scalar_one_or_none()
     if not user or not user.is_active:
+        raise HTTPException(status_code=401, detail="Could not validate credentials")
+    if token_ver is not None and token_ver != user.token_version:
         raise HTTPException(status_code=401, detail="Could not validate credentials")
 
     job = await db.get(AuditJob, id)
@@ -1878,6 +1910,7 @@ async def websocket_audit_stream(
         user_id = payload.get("user_id")
         token_type = payload.get("type")
         jti = payload.get("jti")
+        token_ver = payload.get("tv")
         if user_id is None or token_type != "access" or await is_token_revoked(jti):
             await websocket.close(code=1008)
             return
@@ -1889,7 +1922,14 @@ async def websocket_audit_stream(
         user = await db.get(User, user_id)
         job = await db.get(AuditJob, job_id)
         doc = await db.get(Document, job.document_id) if job else None
-        if not user or not user.is_active or not job or not doc or doc.organization_id != user.organization_id:
+        if (
+            not user
+            or not user.is_active
+            or (token_ver is not None and token_ver != user.token_version)
+            or not job
+            or not doc
+            or doc.organization_id != user.organization_id
+        ):
             await websocket.close(code=1008)
             return
 
@@ -2253,6 +2293,44 @@ async def list_schedules(
     )
     schedules = (await db.execute(stmt)).scalars().all()
     return schedules
+
+
+@v1.patch(
+    "/schedules/{id}",
+    response_model=AuditSchedule,
+    summary="Pause, resume, or update cron expression for an audit schedule",
+    tags=["Scheduler"],
+)
+async def update_schedule(
+    id: int,
+    payload: AuditScheduleUpdate,
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    sched = await db.get(AuditSchedule, id)
+    if not sched:
+        raise HTTPException(status_code=404, detail="Schedule not found")
+
+    doc = await db.get(Document, sched.document_id)
+    if not doc or doc.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Unauthorized")
+
+    if payload.cron_expression is not None:
+        try:
+            sched.next_run_at = calculate_next_run(payload.cron_expression)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        sched.cron_expression = payload.cron_expression
+
+    if payload.is_active is not None:
+        sched.is_active = payload.is_active
+        if payload.is_active and payload.cron_expression is None:
+            sched.next_run_at = calculate_next_run(sched.cron_expression)
+
+    db.add(sched)
+    await db.commit()
+    await db.refresh(sched)
+    return sched
 
 
 @v1.delete(

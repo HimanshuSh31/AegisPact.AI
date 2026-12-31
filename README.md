@@ -117,6 +117,8 @@ Runs post-audit scoring with **Ragas** (`datasets`) when available, and determin
 ### Compliance Workspace (Dashboard)
 - Stat cards with skeleton loaders showing Contracts Ingested, Active Jobs, Completed Audits, Avg Score
 - Drag-and-drop document uploader with live progress bar
+- Search & status filters across the Audit Jobs Queue and Legal Contracts repository, plus a Parsed Contract Manifest modal viewer and Document/Audit Retry & Delete actions
+- Compliance Score Trend SVG chart & per-job breakdowns inside the Ragas Monitor tab
 - Audit trigger panel — select document + framework → dispatch to Celery
 - Real-time SSE progress stream showing live pipeline steps
 
@@ -149,6 +151,7 @@ Runs post-audit scoring with **Ragas** (`datasets`) when available, and determin
 
 ### Team & Access Management (`/team`)
 - Organization administrators can onboard reviewers or co-admins and toggle user active/role states in real time
+- Self-service **Account Security** password update form for all signed-in users
 
 ### Login / Register
 - Glassmorphic auth page with animated shield logo
@@ -240,6 +243,7 @@ All endpoints are versioned under `/api/v1/`. Interactive docs at **http://local
 | `POST` | `/api/v1/auth/token` | Login and obtain JWT access token (sets HttpOnly refresh cookie) |
 | `POST` | `/api/v1/auth/refresh` | Rotate and issue new access/refresh tokens using HttpOnly cookie |
 | `POST` | `/api/v1/auth/logout` | Logout user and clear HttpOnly refresh cookie |
+| `POST` | `/api/v1/auth/change-password` | Update the authenticated user's password |
 | `GET` | `/api/v1/users` | List members in the current organization (Admin only) |
 | `POST` | `/api/v1/users` | Add a team member to the current organization (Admin only) |
 | `PATCH` | `/api/v1/users/{id}` | Activate/deactivate or update admin role for org member (Admin only) |
@@ -254,6 +258,8 @@ All endpoints are versioned under `/api/v1/`. Interactive docs at **http://local
 | `PUT` | `/api/v1/frameworks/{id}` | Update compliance framework metadata or checklist rules |
 | `DELETE` | `/api/v1/frameworks/{id}` | Delete compliance framework configuration |
 | `POST` | `/api/v1/audits/run` | Dispatch a single contract compliance audit job |
+| `POST` | `/api/v1/audits/{id}/retry` | Re-run a completed or failed compliance audit job |
+| `DELETE` | `/api/v1/audits/{id}` | Delete an audit job and its findings (Admin only) |
 | `POST` | `/api/v1/audits/batch` | Dispatch parallel compliance audit jobs for multiple contracts |
 | `GET` | `/api/v1/audits` | List historical compliance audit jobs |
 | `GET` | `/api/v1/audits/compare` | Compare two audit jobs side-by-side |

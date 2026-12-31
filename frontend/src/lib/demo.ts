@@ -489,9 +489,30 @@ export const DemoStore = {
 
   listDocuments: (): Document[] => [...loadState().documents],
   getDocument: (id: number): Document => {
-    const doc = loadState().documents.find((d) => d.id === id);
+    const st = loadState();
+    const doc = st.documents.find((d) => d.id === id);
     if (!doc) throw { error: "NotFound", message: `Document #${id} not found`, status_code: 404, request_id: "demo", path: `/documents/${id}` };
-    return doc;
+    const chunks = st.chunksByDoc[id] ?? [];
+    const byPage = new Map<number, string[]>();
+    for (const c of chunks) {
+      const arr = byPage.get(c.page_number) ?? [];
+      arr.push(c.text);
+      byPage.set(c.page_number, arr);
+    }
+    const pages = Array.from(byPage.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([page_number, texts]) => ({
+        page_number,
+        text: texts.join("\n\n"),
+        tables: [],
+      }));
+    return {
+      ...doc,
+      parsing_result: {
+        file_name: doc.name,
+        pages,
+      },
+    };
   },
   uploadDocument: async (file: File): Promise<Document> => {
     const lower = file.name.toLowerCase();
@@ -829,5 +850,55 @@ export const DemoStore = {
     st.teamUsers = list;
     saveState(st);
     return updated;
+  },
+
+  changePassword: (currentPassword: string, newPassword: string): { status: string; message: string } => {
+    if (!currentPassword) {
+      throw { error: "BadRequest", message: "Current password is required.", status_code: 400, request_id: "demo", path: "/auth/change-password" };
+    }
+    if (newPassword.length < 8) {
+      throw { error: "ValidationError", message: "Password must be at least 8 characters long.", status_code: 422, request_id: "demo", path: "/auth/change-password" };
+    }
+    if (currentPassword === newPassword) {
+      throw { error: "BadRequest", message: "New password must differ from current password.", status_code: 400, request_id: "demo", path: "/auth/change-password" };
+    }
+    return { status: "success", message: "Password updated (Demo Mode)." };
+  },
+
+  retryAudit: (id: number): AuditJob => {
+    const st = loadState();
+    const existing = st.jobs.find((j) => j.id === id);
+    if (!existing) {
+      throw { error: "NotFound", message: `Audit Job #${id} not found`, status_code: 404, request_id: "demo", path: `/audits/${id}/retry` };
+    }
+    const fresh = DemoStore.runAudit(existing.document_id, existing.framework_id);
+    // Re-key new generated findings onto the retried job ID
+    const stAfter = loadState();
+    const newFindings = (stAfter.findingsByJob[fresh.id] ?? []).map((f) => ({ ...f, audit_job_id: id }));
+    stAfter.jobs = stAfter.jobs.filter((j) => j.id !== fresh.id);
+    delete stAfter.findingsByJob[fresh.id];
+    const target = stAfter.jobs.find((j) => j.id === id);
+    if (target) {
+      target.status = "COMPLETED";
+      target.score = fresh.score;
+      target.started_at = fresh.started_at;
+      target.completed_at = fresh.completed_at;
+      target.eval_result = fresh.eval_result;
+      stAfter.findingsByJob[id] = newFindings;
+      saveState(stAfter);
+      return { ...target };
+    }
+    return fresh;
+  },
+
+  deleteAudit: (id: number): { status: string; message: string } => {
+    const st = loadState();
+    if (!st.jobs.some((j) => j.id === id)) {
+      throw { error: "NotFound", message: `Audit Job #${id} not found`, status_code: 404, request_id: "demo", path: `/audits/${id}` };
+    }
+    st.jobs = st.jobs.filter((j) => j.id !== id);
+    delete st.findingsByJob[id];
+    saveState(st);
+    return { status: "success", message: `Audit job #${id} deleted successfully.` };
   },
 };

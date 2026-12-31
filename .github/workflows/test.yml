@@ -75,3 +75,46 @@ jobs:
         run: |
           NEXT_PUBLIC_BASE_PATH="" npm run build
           npm run build
+
+  postgres-tests:
+    name: Backend PostgreSQL Dialect Tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password123
+          POSTGRES_DB: contract_auditor
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d contract_auditor"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Run unit and security suite against PostgreSQL 15
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+asyncpg://postgres:password123@localhost:5432/contract_auditor
+          CELERY_ALWAYS_EAGER: "True"
+          JWT_SECRET: ci_test_secret_key_12345
+        run: pytest tests/test_security_and_unit.py -v

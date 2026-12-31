@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
@@ -11,11 +10,12 @@ import {
   ShieldOff,
   UserCheck,
   UserX,
+  KeyRound,
   Loader2,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
-import { usersApi, type User } from "@/lib/api";
+import { DASHBOARD_HREF, authApi, usersApi, type User } from "@/lib/api";
 
 export default function TeamPage() {
   const router = useRouter();
@@ -32,6 +32,11 @@ export default function TeamPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [isAdmin, setIsAdmin] = useState(false);
+
+  const [currentPw, setCurrentPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+  const [changingPw, setChangingPw] = useState(false);
 
   useEffect(() => {
     if (!authLoading && !isAuthenticated) {
@@ -97,6 +102,30 @@ export default function TeamPage() {
     }
   };
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPw.length < 8) {
+      toastError("Invalid Password", "New password must be at least 8 characters long.");
+      return;
+    }
+    if (newPw !== confirmPw) {
+      toastError("Password Mismatch", "New password and confirmation do not match.");
+      return;
+    }
+    setChangingPw(true);
+    try {
+      const res = await authApi.changePassword(currentPw, newPw);
+      setCurrentPw("");
+      setNewPw("");
+      setConfirmPw("");
+      toastSuccess("Password Updated", res.message);
+    } catch (e: any) {
+      toastError("Password Update Failed", e?.message || "Verify your current password.");
+    } finally {
+      setChangingPw(false);
+    }
+  };
+
   if (authLoading) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center">
@@ -108,12 +137,12 @@ export default function TeamPage() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <header className="sticky top-0 z-30 flex items-center gap-4 border-b border-slate-900 bg-slate-950/80 backdrop-blur-xl px-6 py-4">
-        <Link
-          href="/"
+        <a
+          href={DASHBOARD_HREF}
           className="flex items-center gap-2 text-slate-400 hover:text-white transition-colors text-sm"
         >
           <ArrowLeft className="h-4 w-4" /> Dashboard
-        </Link>
+        </a>
         <div className="h-4 w-px bg-slate-800" />
         <div className="flex items-center gap-2">
           <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600/20 border border-indigo-900/40">
@@ -207,6 +236,76 @@ export default function TeamPage() {
               Add Team Member
             </button>
           </form>
+
+          {/* Self-service Password Change (available to all signed-in roles) */}
+          <div className="border-t border-slate-900 pt-6 space-y-4">
+            <div>
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <KeyRound className="h-4 w-4 text-emerald-400" /> Account Security
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Update your own login password.
+              </p>
+            </div>
+
+            <form onSubmit={handleChangePassword} className="space-y-3">
+              <div className="space-y-1">
+                <label htmlFor="sec-current-pw" className="text-xs font-semibold text-slate-400">Current Password</label>
+                <input
+                  id="sec-current-pw"
+                  name="current_password"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  value={currentPw}
+                  onChange={(e) => setCurrentPw(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-3.5 py-2 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="sec-new-pw" className="text-xs font-semibold text-slate-400">New Password</label>
+                <input
+                  id="sec-new-pw"
+                  name="new_password"
+                  type="password"
+                  autoComplete="new-password"
+                  required
+                  minLength={8}
+                  value={newPw}
+                  onChange={(e) => setNewPw(e.target.value)}
+                  placeholder="Minimum 8 characters"
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-3.5 py-2 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="sec-confirm-pw" className="text-xs font-semibold text-slate-400">Confirm New Password</label>
+                <input
+                  id="sec-confirm-pw"
+                  name="confirm_password"
+                  type="password"
+                  autoComplete="new-password"
+                  required
+                  minLength={8}
+                  value={confirmPw}
+                  onChange={(e) => setConfirmPw(e.target.value)}
+                  placeholder="Repeat new password"
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-3.5 py-2 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={changingPw}
+                className="w-full rounded-lg border border-emerald-800/50 bg-emerald-950/30 hover:bg-emerald-900/40 disabled:opacity-50 text-emerald-300 py-2 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+              >
+                {changingPw ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
+                Update My Password
+              </button>
+            </form>
+          </div>
         </section>
 
         {/* Organization Members List */}

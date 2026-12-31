@@ -20,7 +20,7 @@ from fastapi.responses import RedirectResponse, StreamingResponse, JSONResponse,
 from fastapi.exceptions import RequestValidationError
 from fastapi import APIRouter
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from sqlmodel import select, text, or_
+from sqlmodel import delete, select, text, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Rate limiting
@@ -36,7 +36,7 @@ from app.models import (
     User, Organization, Document, ComplianceFramework, AuditJob, AuditFinding,
     UserCreate, UserRead, Token, FrameworkCreate, AuditJobCreate, AuditJobBatchCreate, JobStatus, DocumentRead,
     AuditFindingOverride, FindingStatus, AuditSchedule, AuditScheduleCreate, FrameworkUpdate,
-    TeamMemberCreate, TeamMemberUpdate,
+    TeamMemberCreate, TeamMemberUpdate, PasswordChangeRequest,
 )
 from jose import jwt, JWTError
 from app.auth import (
@@ -672,6 +672,30 @@ async def logout_user(request: Request, response: Response):
         secure=settings.COOKIE_SECURE,
     )
     return {"detail": "Logged out successfully"}
+
+
+@v1.post(
+    "/auth/change-password",
+    summary="Update current user's password",
+    tags=["Auth"],
+)
+@limiter.limit("10/minute")
+async def change_password(
+    request: Request,
+    response: Response,
+    payload: PasswordChangeRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if not verify_password(payload.current_password, current_user.hashed_password):
+        raise HTTPException(status_code=400, detail="Current password is incorrect.")
+    if payload.current_password == payload.new_password:
+        raise HTTPException(status_code=400, detail="New password must differ from current password.")
+
+    current_user.hashed_password = get_password_hash(payload.new_password)
+    db.add(current_user)
+    await db.commit()
+    return {"status": "success", "message": "Password updated successfully."}
 
 
 # ---------------------------------------------------------
@@ -1550,6 +1574,75 @@ async def get_audit_status(
     if not doc:
         raise HTTPException(status_code=403, detail="Not authorized to access this audit job")
     return job
+
+
+@v1.post(
+    "/audits/{id}/retry",
+    response_model=AuditJob,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Retry a completed or failed audit job",
+    tags=["Audits"],
+)
+@limiter.limit("20/minute")
+async def retry_audit_job(
+    request: Request,
+    response: Response,
+    id: int,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    job = await db.get(AuditJob, id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Audit Job not found")
+
+    doc = await db.get(Document, job.document_id)
+    if not doc or doc.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Not authorized to retry this audit job")
+
+    if job.status in (JobStatus.PENDING, JobStatus.PROCESSING):
+        raise HTTPException(status_code=400, detail="Cannot retry an active audit job.")
+
+    await db.execute(delete(AuditFinding).where(AuditFinding.audit_job_id == id))
+    job.status = JobStatus.PENDING
+    job.score = 0.0
+    job.eval_result = None
+    job.started_at = utc_now()
+    job.completed_at = None
+    job.run_by_id = current_user.id
+    db.add(job)
+    await db.commit()
+    await db.refresh(job)
+
+    if celery_app.conf.task_always_eager:
+        background_tasks.add_task(async_run_audit_job, job.id)
+    else:
+        run_audit_job_task.delay(job.id)
+    return job
+
+
+@v1.delete(
+    "/audits/{id}",
+    summary="Delete an audit job and its findings (Admin only)",
+    tags=["Audits"],
+)
+async def delete_audit_job(
+    id: int,
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    job = await db.get(AuditJob, id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Audit Job not found")
+
+    doc = await db.get(Document, job.document_id)
+    if not doc or doc.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Not authorized to delete this audit job")
+
+    await db.execute(delete(AuditFinding).where(AuditFinding.audit_job_id == id))
+    await db.delete(job)
+    await db.commit()
+    return {"status": "success", "message": f"Audit job #{id} deleted successfully."}
 
 
 @v1.get(

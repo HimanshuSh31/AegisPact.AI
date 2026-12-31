@@ -1,19 +1,18 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
 import { Shield, Eye, EyeOff, LogIn, UserPlus, Loader2, Sparkles } from "lucide-react";
 import { useAuth } from "@/lib/auth";
+import { DASHBOARD_HREF } from "@/lib/api";
 
 export default function LoginPage() {
-  const router = useRouter();
   const { login, register, enterDemo, error, clearError, isLoading, isAuthenticated } = useAuth();
 
   useEffect(() => {
     if (!isLoading && isAuthenticated) {
-      router.push("/");
+      window.location.assign(DASHBOARD_HREF);
     }
-  }, [isLoading, isAuthenticated, router]);
+  }, [isLoading, isAuthenticated]);
 
   const [mode, setMode] = useState<"login" | "register">("login");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -40,7 +39,7 @@ export default function LoginPage() {
       } else {
         await register(form);
       }
-      router.push("/");
+      window.location.assign(DASHBOARD_HREF);
     } catch {
       // error is surfaced via useAuth().error
     } finally {
@@ -207,7 +206,7 @@ export default function LoginPage() {
 
           <button
             type="button"
-            onClick={() => { enterDemo(); router.push("/"); }}
+            onClick={() => { enterDemo(); window.location.assign(DASHBOARD_HREF); }}
             className="w-full flex items-center justify-center gap-2 rounded-lg border border-indigo-500/40 bg-indigo-950/30 px-4 py-2.5 text-sm font-semibold text-indigo-300 hover:bg-indigo-900/40 hover:text-white transition-all"
           >
             <Sparkles className="h-4 w-4 text-indigo-400" />

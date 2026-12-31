@@ -1,13 +1,12 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Shield, ArrowLeft, Plus, Trash2, Edit3, Save, Loader2,
   CheckCircle2, AlertTriangle, FileText, Info
 } from "lucide-react";
-import { frameworksApi, type Framework, type ComplianceRule } from "@/lib/api";
+import { DASHBOARD_HREF, frameworksApi, type Framework, type ComplianceRule } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
 
@@ -163,12 +162,12 @@ export default function PolicyBuilderPage() {
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       {/* Top nav */}
       <header className="flex items-center gap-4 border-b border-slate-900 bg-slate-950/80 backdrop-blur-xl px-6 py-4 shrink-0">
-        <Link
-          href="/"
+        <a
+          href={DASHBOARD_HREF}
           className="flex items-center gap-2 text-slate-400 hover:text-white transition-colors text-sm"
         >
           <ArrowLeft className="h-4 w-4" /> Dashboard
-        </Link>
+        </a>
         <div className="h-4 w-px bg-slate-800" />
         <div className="flex items-center gap-2">
           <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600/20 border border-indigo-900/40">

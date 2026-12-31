@@ -536,6 +536,42 @@ async def _run_security_endpoint_checks():
                     data={"username": "reviewer_alpha@example.com", "password": "ReviewerPassword123!"},
                 )
                 assert reviewer_login.status_code == 200
+                reviewer_token = reviewer_login.json()["access_token"]
+                hdr_reviewer = {"Authorization": f"Bearer {reviewer_token}"}
+
+                # Password self-service validation + update
+                bad_pw_change = await client.post(
+                    "/api/v1/auth/change-password",
+                    json={"current_password": "WrongPassword!", "new_password": "NewStrongPassword123!"},
+                    headers=hdr_reviewer,
+                )
+                assert bad_pw_change.status_code == 400
+
+                short_pw_change = await client.post(
+                    "/api/v1/auth/change-password",
+                    json={"current_password": "ReviewerPassword123!", "new_password": "short"},
+                    headers=hdr_reviewer,
+                )
+                assert short_pw_change.status_code == 422
+
+                ok_pw_change = await client.post(
+                    "/api/v1/auth/change-password",
+                    json={"current_password": "ReviewerPassword123!", "new_password": "ReviewerUpdated123!"},
+                    headers=hdr_reviewer,
+                )
+                assert ok_pw_change.status_code == 200
+
+                old_pw_login = await client.post(
+                    "/api/v1/auth/token",
+                    data={"username": "reviewer_alpha@example.com", "password": "ReviewerPassword123!"},
+                )
+                assert old_pw_login.status_code == 401
+
+                new_pw_login = await client.post(
+                    "/api/v1/auth/token",
+                    data={"username": "reviewer_alpha@example.com", "password": "ReviewerUpdated123!"},
+                )
+                assert new_pw_login.status_code == 200
 
                 # Org B admin cannot modify Org A member; Org A admin cannot deactivate self
                 cross_patch = await client.patch(
@@ -562,11 +598,57 @@ async def _run_security_endpoint_checks():
 
                 deactivated_login = await client.post(
                     "/api/v1/auth/token",
-                    data={"username": "reviewer_alpha@example.com", "password": "ReviewerPassword123!"},
+                    data={"username": "reviewer_alpha@example.com", "password": "ReviewerUpdated123!"},
                 )
                 assert deactivated_login.status_code == 403
 
-                # 9. Logout revokes Bearer token across regular & SSE endpoints
+                # 9. Audit retry & admin-only delete + cross-org checks
+                async with async_session_maker() as db:
+                    retry_doc = Document(
+                        name="retry_contract.txt",
+                        file_path="retry.txt",
+                        file_type=".txt",
+                        size_bytes=64,
+                        organization_id=org_a_id,
+                        uploader_id=admin_user.id,
+                        status=JobStatus.COMPLETED,
+                        parsing_result={
+                            "file_name": "retry.txt",
+                            "pages": [{"page_number": 1, "text": "Contract requires 30 days notice."}],
+                        },
+                    )
+                    db.add(retry_doc)
+                    await db.flush()
+                    retry_job = AuditJob(
+                        document_id=retry_doc.id,
+                        framework_id=sse_fw.id,
+                        status=JobStatus.FAILED,
+                        score=0.0,
+                        run_by_id=admin_user.id,
+                    )
+                    db.add(retry_job)
+                    await db.commit()
+                    retry_job_id = retry_job.id
+
+                cross_retry = await client.post(f"/api/v1/audits/{retry_job_id}/retry", headers=hdr_b)
+                assert cross_retry.status_code == 403
+
+                ok_retry = await client.post(f"/api/v1/audits/{retry_job_id}/retry", headers=hdr_a)
+                assert ok_retry.status_code == 202, ok_retry.text
+
+                member_del_audit = await client.delete(f"/api/v1/audits/{retry_job_id}", headers=hdr_member)
+                assert member_del_audit.status_code == 403
+
+                cross_del_audit = await client.delete(f"/api/v1/audits/{retry_job_id}", headers=hdr_b)
+                assert cross_del_audit.status_code == 403
+
+                admin_del_audit = await client.delete(f"/api/v1/audits/{retry_job_id}", headers=hdr_a)
+                assert admin_del_audit.status_code == 200
+
+                missing_audit = await client.get(f"/api/v1/audits/{retry_job_id}", headers=hdr_a)
+                assert missing_audit.status_code == 404
+
+                # 10. Logout revokes Bearer token across regular & SSE endpoints
                 logout_res = await client.post("/api/v1/auth/logout", headers=hdr_a)
                 assert logout_res.status_code == 200
 

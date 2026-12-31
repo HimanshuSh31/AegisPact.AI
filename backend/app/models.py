@@ -209,6 +209,16 @@ class TeamMemberUpdate(SQLModel):
     is_admin: Optional[bool] = None
 
 
+class PasswordChangeRequest(SQLModel):
+    current_password: str
+    new_password: str
+
+    @field_validator("new_password")
+    @classmethod
+    def _validate_new_password(cls, v: str) -> str:
+        return _validate_password_strength(v)
+
+
 class UserLogin(SQLModel):
     email: str
     password: str

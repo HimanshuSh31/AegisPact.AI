@@ -9,6 +9,15 @@ export { DemoStore } from "./demo";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
 
+export const APP_BASE_PATH =
+  process.env.NEXT_PUBLIC_BASE_PATH !== undefined
+    ? process.env.NEXT_PUBLIC_BASE_PATH
+    : process.env.NODE_ENV === "production"
+      ? "/AegisPact.AI"
+      : "";
+
+export const DASHBOARD_HREF = `${APP_BASE_PATH}/`;
+
 /**
  * Parse backend naive UTC timestamps safely as UTC before formatting in local time.
  */
@@ -46,6 +55,14 @@ export interface Document {
   created_at: string;
   organization_id: number;
   uploader_id: number;
+  parsing_result?: {
+    file_name?: string;
+    pages?: Array<{
+      page_number: number;
+      text: string;
+      tables?: Array<{ markdown?: string }>;
+    }>;
+  } | null;
 }
 
 export interface ComplianceRule {
@@ -311,6 +328,19 @@ export const authApi = {
     }
     return apiFetch("/auth/logout", { method: "POST" });
   },
+
+  changePassword: (
+    current_password: string,
+    new_password: string
+  ): Promise<{ status: string; message: string }> => {
+    if (DemoStore.isEnabled()) {
+      return Promise.resolve(DemoStore.changePassword(current_password, new_password));
+    }
+    return apiFetch("/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ current_password, new_password }),
+    });
+  },
 };
 
 // ─── Documents API ────────────────────────────────────────
@@ -444,6 +474,16 @@ export const auditsApi = {
   list: (): Promise<AuditJob[]> => {
     if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.listAudits());
     return apiFetch("/audits");
+  },
+
+  retry: (id: number): Promise<AuditJob> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.retryAudit(id));
+    return apiFetch(`/audits/${id}/retry`, { method: "POST" });
+  },
+
+  delete: (id: number): Promise<{ status: string; message: string }> => {
+    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.deleteAudit(id));
+    return apiFetch(`/audits/${id}`, { method: "DELETE" });
   },
 
   findings: (id: number): Promise<AuditFinding[]> => {

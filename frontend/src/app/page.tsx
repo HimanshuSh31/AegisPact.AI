@@ -8,7 +8,8 @@ import {
   Clock, Database, ArrowRight, BookOpen, BarChart3,
   Activity, Play, UserCheck, LogOut, Menu, X,
   Loader2, AlertCircle, RefreshCw, UploadCloud, XCircle,
-  Search, GitCompare, MessageSquare, Download, Trash2, Users
+  Search, GitCompare, MessageSquare, Download, Trash2, Users,
+  Eye, RotateCcw, TrendingUp
 } from "lucide-react";
 
 import { useAuth } from "@/lib/auth";
@@ -90,6 +91,9 @@ function DropZone({
           : "border-slate-800 bg-slate-900/20 hover:border-indigo-700 hover:bg-indigo-950/10"
       } ${isUploading ? "pointer-events-none" : ""}`}
     >
+      <label htmlFor="contract-file-input" className="sr-only">
+        Upload contract file (PDF, DOCX, or TXT)
+      </label>
       <input
         id="contract-file-input"
         ref={inputRef}
@@ -222,6 +226,13 @@ export default function Dashboard() {
   const [selectedFwId, setSelectedFwId] = useState<number | "">("");
   const [activeJobIds, setActiveJobIds] = useState<number[]>([]);
   const [isAuditing, setIsAuditing] = useState(false);
+
+  // Search, Filter & Document Manifest Modal state
+  const [jobSearch, setJobSearch] = useState("");
+  const [jobStatusFilter, setJobStatusFilter] = useState<"ALL" | "COMPLETED" | "PROCESSING" | "PENDING" | "FAILED">("ALL");
+  const [docSearch, setDocSearch] = useState("");
+  const [inspectDoc, setInspectDoc] = useState<Document | null>(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
 
   // Auth guard
   useEffect(() => {
@@ -376,6 +387,40 @@ export default function Dashboard() {
       toastSuccess("Document deleted", `"${docName}" removed.`);
     } catch (e: any) {
       toastError("Delete failed", e?.message || "Referenced or restricted documents cannot be deleted.");
+    }
+  }, [toastSuccess, toastError]);
+
+  const handleInspectDocument = useCallback(async (docId: number) => {
+    setInspectLoading(true);
+    try {
+      const fullDoc = await documentsApi.get(docId);
+      setInspectDoc(fullDoc);
+    } catch (e: any) {
+      toastError("Inspect failed", e?.message || "Could not load parsed document manifest.");
+    } finally {
+      setInspectLoading(false);
+    }
+  }, [toastError]);
+
+  const handleRetryAudit = useCallback(async (jobId: number) => {
+    try {
+      const retried = await auditsApi.retry(jobId);
+      setJobs((prev) => prev.map((j) => (j.id === retried.id ? retried : j)));
+      setActiveJobIds((prev) => (prev.includes(retried.id) ? prev : [...prev, retried.id]));
+      toastInfo("Audit queued", `Retrying audit job #${jobId}.`);
+    } catch (e: any) {
+      toastError("Retry failed", e?.message || "Unable to retry this audit job.");
+    }
+  }, [toastInfo, toastError]);
+
+  const handleDeleteAudit = useCallback(async (jobId: number) => {
+    try {
+      await auditsApi.delete(jobId);
+      setJobs((prev) => prev.filter((j) => j.id !== jobId));
+      setActiveJobIds((prev) => prev.filter((id) => id !== jobId));
+      toastSuccess("Audit deleted", `Audit job #${jobId} removed.`);
+    } catch (e: any) {
+      toastError("Delete failed", e?.message || "Administrator privileges required to delete audit jobs.");
     }
   }, [toastSuccess, toastError]);
 
@@ -735,9 +780,35 @@ export default function Dashboard() {
 
               {/* Jobs Table */}
               <section className="rounded-xl border border-slate-900 bg-slate-900/20 p-6">
-                <h2 className="text-base font-bold text-white mb-4 flex items-center gap-2">
-                  <Clock className="h-5 w-5 text-indigo-400" /> Audit Jobs Queue
-                </h2>
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <h2 className="text-base font-bold text-white flex items-center gap-2">
+                    <Clock className="h-5 w-5 text-indigo-400" /> Audit Jobs Queue
+                  </h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label htmlFor="audit-search-input" className="sr-only">Filter audit jobs</label>
+                    <input
+                      id="audit-search-input"
+                      type="text"
+                      value={jobSearch}
+                      onChange={(e) => setJobSearch(e.target.value)}
+                      placeholder="Filter by contract or framework..."
+                      className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-indigo-500 focus:outline-none w-52"
+                    />
+                    <label htmlFor="audit-status-filter" className="sr-only">Filter by status</label>
+                    <select
+                      id="audit-status-filter"
+                      value={jobStatusFilter}
+                      onChange={(e) => setJobStatusFilter(e.target.value as any)}
+                      className="rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                    >
+                      <option value="ALL">All Statuses</option>
+                      <option value="COMPLETED">Completed</option>
+                      <option value="PROCESSING">Processing</option>
+                      <option value="PENDING">Pending</option>
+                      <option value="FAILED">Failed</option>
+                    </select>
+                  </div>
+                </div>
                 {apiLoading ? (
                   <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-indigo-400" /></div>
                 ) : jobs.length === 0 ? (
@@ -750,8 +821,8 @@ export default function Dashboard() {
                       <thead className="bg-slate-900/60 text-xs font-bold text-slate-300 uppercase tracking-wider">
                         <tr>
                           <th className="px-5 py-3.5 rounded-l-lg">Job ID</th>
-                          <th className="px-5 py-3.5">Document ID</th>
-                          <th className="px-5 py-3.5">Framework ID</th>
+                          <th className="px-5 py-3.5">Document</th>
+                          <th className="px-5 py-3.5">Framework</th>
                           <th className="px-5 py-3.5 text-center">Score</th>
                           <th className="px-5 py-3.5 text-center">Status</th>
                           <th className="px-5 py-3.5 rounded-r-lg text-right">Actions</th>
@@ -761,11 +832,26 @@ export default function Dashboard() {
                         {(() => {
                           const docNameMap = new Map(documents.map((d) => [d.id, d.name]));
                           const fwNameMap = new Map(frameworks.map((f) => [f.id, f.name]));
-                          return jobs.map((job) => (
+                          const q = jobSearch.trim().toLowerCase();
+                          const filteredJobs = jobs.filter((job) => {
+                            if (jobStatusFilter !== "ALL" && job.status !== jobStatusFilter) return false;
+                            if (!q) return true;
+                            const dName = (docNameMap.get(job.document_id) || "").toLowerCase();
+                            const fName = (fwNameMap.get(job.framework_id) || "").toLowerCase();
+                            return dName.includes(q) || fName.includes(q) || `#${job.id}`.includes(q);
+                          });
+                          return filteredJobs.map((job) => (
                           <tr key={job.id} className="hover:bg-slate-900/30 transition-colors">
                             <td className="px-5 py-4 font-mono text-xs text-slate-500">#{job.id}</td>
                             <td className="px-5 py-4 text-slate-300 max-w-[200px] truncate" title={docNameMap.get(job.document_id)}>
-                              {docNameMap.get(job.document_id) || `Doc #${job.document_id}`}
+                              <button
+                                type="button"
+                                onClick={() => handleInspectDocument(job.document_id)}
+                                className="hover:text-indigo-300 underline-offset-2 hover:underline text-left truncate max-w-full"
+                                title="Inspect parsed contract layout"
+                              >
+                                {docNameMap.get(job.document_id) || `Doc #${job.document_id}`}
+                              </button>
                             </td>
                             <td className="px-5 py-4 text-slate-400 max-w-[180px] truncate" title={fwNameMap.get(job.framework_id)}>
                               {fwNameMap.get(job.framework_id) || `FW #${job.framework_id}`}
@@ -783,12 +869,34 @@ export default function Dashboard() {
                             </td>
                             <td className="px-5 py-4 text-center"><StatusBadge status={job.status} /></td>
                             <td className="px-5 py-4 text-right">
-                              <Link
-                                href={`/audit?id=${job.id}`}
-                                className="inline-flex items-center gap-1 text-xs font-bold text-indigo-400 hover:text-indigo-300"
-                              >
-                                Findings <ArrowRight className="h-3 w-3" />
-                              </Link>
+                              <div className="inline-flex items-center gap-2">
+                                {(job.status === "COMPLETED" || job.status === "FAILED") && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Retry audit job ${job.id}`}
+                                    onClick={() => handleRetryAudit(job.id)}
+                                    className="p-1 rounded border border-slate-800 text-slate-500 hover:text-emerald-400 hover:border-emerald-900/50 transition-colors"
+                                    title="Re-run compliance audit"
+                                  >
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  aria-label={`Delete audit job ${job.id}`}
+                                  onClick={() => handleDeleteAudit(job.id)}
+                                  className="p-1 rounded border border-slate-800 text-slate-500 hover:text-rose-400 hover:border-rose-900/50 transition-colors"
+                                  title="Delete audit job (Admin only)"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                                <Link
+                                  href={`/audit?id=${job.id}`}
+                                  className="inline-flex items-center gap-1 text-xs font-bold text-indigo-400 hover:text-indigo-300 ml-1"
+                                >
+                                  Findings <ArrowRight className="h-3 w-3" />
+                                </Link>
+                              </div>
                             </td>
                           </tr>
                         ));
@@ -804,16 +912,31 @@ export default function Dashboard() {
           {/* ── CONTRACTS VIEW ── */}
           {currentView === "contracts" && (
             <div className="rounded-xl border border-slate-900 bg-slate-900/20 p-6 space-y-4">
-              <div className="flex justify-between items-center pb-4 border-b border-slate-900">
-                <h3 className="text-base font-bold text-white">Repository Files</h3>
-                <span className="text-xs text-slate-400">{documents.length} Agreements</span>
+              <div className="flex flex-wrap justify-between items-center gap-3 pb-4 border-b border-slate-900">
+                <div>
+                  <h3 className="text-base font-bold text-white">Repository Files</h3>
+                  <span className="text-xs text-slate-400">{documents.length} Agreements</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <label htmlFor="contract-search-input" className="sr-only">Search contracts</label>
+                  <input
+                    id="contract-search-input"
+                    type="text"
+                    value={docSearch}
+                    onChange={(e) => setDocSearch(e.target.value)}
+                    placeholder="Filter contracts..."
+                    className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-indigo-500 focus:outline-none w-52"
+                  />
+                </div>
               </div>
               {apiLoading ? (
                 <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-indigo-400" /></div>
               ) : documents.length === 0 ? (
                 <div className="text-center py-12 text-slate-500 text-sm">No contracts ingested yet.</div>
               ) : (
-                documents.map((doc) => (
+                documents
+                  .filter((doc) => !docSearch.trim() || doc.name.toLowerCase().includes(docSearch.trim().toLowerCase()))
+                  .map((doc) => (
                   <div key={doc.id} className="flex justify-between items-center p-4 border border-slate-900 rounded-xl bg-slate-950/20 hover:border-slate-800 transition-all">
                     <div className="flex items-center gap-4">
                       <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-950/50 border border-indigo-900/30 text-indigo-400">
@@ -826,8 +949,17 @@ export default function Dashboard() {
                         </p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-2.5">
                       <StatusBadge status={doc.status} />
+                      <button
+                        type="button"
+                        aria-label={`Inspect parsed text of ${doc.name}`}
+                        onClick={() => handleInspectDocument(doc.id)}
+                        className="p-1.5 rounded-lg border border-slate-800 text-slate-400 hover:text-indigo-300 hover:border-indigo-800/60 transition-colors"
+                        title="Inspect parsed text & tables"
+                      >
+                        <Eye className="h-4 w-4" />
+                      </button>
                       <button
                         type="button"
                         aria-label={`Delete ${doc.name}`}
@@ -913,6 +1045,54 @@ export default function Dashboard() {
 
               <div className="rounded-xl border border-slate-900 bg-slate-900/20 p-6">
                 <h3 className="text-sm font-bold text-white flex items-center gap-2 pb-3 border-b border-slate-900 mb-4">
+                  <TrendingUp className="h-4 w-4 text-emerald-400" /> Compliance Score Trend
+                </h3>
+                {(() => {
+                  const series = [...jobs]
+                    .filter((j) => j.status === "COMPLETED" && j.score != null)
+                    .sort((a, b) => parseUtcDate(a.started_at).getTime() - parseUtcDate(b.started_at).getTime())
+                    .slice(-10);
+                  if (series.length === 0) {
+                    return <p className="text-slate-500 text-sm text-center py-6">Complete audits to visualize compliance score history.</p>;
+                  }
+                  const width = 640;
+                  const height = 140;
+                  const padX = 28;
+                  const padY = 18;
+                  const points = series.map((j, idx) => {
+                    const x = series.length === 1 ? width / 2 : padX + (idx * (width - padX * 2)) / (series.length - 1);
+                    const scoreVal = Math.max(0, Math.min(100, j.score ?? 0));
+                    const y = height - padY - (scoreVal / 100) * (height - padY * 2);
+                    return { x, y, job: j, scoreVal };
+                  });
+                  const polyline = points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+                  return (
+                    <div className="space-y-3">
+                      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-36 overflow-visible">
+                        <line x1={padX} y1={padY} x2={width - padX} y2={padY} stroke="#1e293b" strokeDasharray="4 4" />
+                        <line x1={padX} y1={height - padY} x2={width - padX} y2={height - padY} stroke="#1e293b" />
+                        {points.length > 1 && (
+                          <polyline fill="none" stroke="#6366f1" strokeWidth="2.5" points={polyline} />
+                        )}
+                        {points.map((p) => (
+                          <g key={p.job.id}>
+                            <circle cx={p.x} cy={p.y} r="5" fill="#10b981" stroke="#020617" strokeWidth="2" />
+                            <text x={p.x} y={Math.max(12, p.y - 10)} textAnchor="middle" fill="#cbd5e1" fontSize="10" fontWeight="bold">
+                              {p.scoreVal.toFixed(0)}%
+                            </text>
+                            <text x={p.x} y={height - 2} textAnchor="middle" fill="#64748b" fontSize="9">
+                              #{p.job.id}
+                            </text>
+                          </g>
+                        ))}
+                      </svg>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div className="rounded-xl border border-slate-900 bg-slate-900/20 p-6">
+                <h3 className="text-sm font-bold text-white flex items-center gap-2 pb-3 border-b border-slate-900 mb-4">
                   <Activity className="h-4 w-4 text-indigo-400" /> Per-Job Ragas Breakdown
                 </h3>
                 {jobs.filter((j) => j.eval_result != null).length === 0 ? (
@@ -937,6 +1117,67 @@ export default function Dashboard() {
 
         </div>
       </div>
+
+      {/* Parsed Document Manifest Viewer Modal */}
+      {(inspectLoading || inspectDoc) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-2xl border border-slate-800 bg-slate-950 shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
+              <div>
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <FileText className="h-4 w-4 text-indigo-400" />
+                  {inspectDoc ? inspectDoc.name : "Loading document manifest..."}
+                </h3>
+                {inspectDoc && (
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {inspectDoc.parsing_result?.pages?.length ?? 0} parsed page(s) · {inspectDoc.file_type} · {formatBytes(inspectDoc.size_bytes)}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                aria-label="Close document preview"
+                onClick={() => setInspectDoc(null)}
+                className="rounded-lg border border-slate-800 p-1.5 text-slate-400 hover:text-white transition-colors"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+              {inspectLoading ? (
+                <div className="flex justify-center py-12">
+                  <Loader2 className="h-6 w-6 animate-spin text-indigo-400" />
+                </div>
+              ) : !inspectDoc?.parsing_result?.pages?.length ? (
+                <p className="text-sm text-slate-500 text-center py-12">
+                  No extracted page layout recorded for this contract yet.
+                </p>
+              ) : (
+                inspectDoc.parsing_result.pages.map((pg) => (
+                  <div key={pg.page_number} className="rounded-xl border border-slate-800 bg-slate-900/40 p-4 space-y-3">
+                    <span className="inline-block rounded bg-indigo-950/60 px-2 py-0.5 font-mono text-[10px] font-bold text-indigo-300 border border-indigo-900/40">
+                      Page {pg.page_number}
+                    </span>
+                    <pre className="whitespace-pre-wrap font-sans text-xs text-slate-300 leading-relaxed">
+                      {pg.text}
+                    </pre>
+                    {pg.tables && pg.tables.length > 0 && (
+                      <div className="border-t border-slate-800 pt-3 space-y-2">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Extracted Tables</p>
+                        {pg.tables.map((t, idx) => (
+                          <pre key={idx} className="overflow-x-auto rounded-lg bg-slate-950 p-3 font-mono text-[11px] text-emerald-300 border border-slate-800">
+                            {t.markdown || ""}
+                          </pre>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

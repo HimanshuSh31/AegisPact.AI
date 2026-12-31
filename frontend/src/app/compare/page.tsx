@@ -1,13 +1,12 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Shield, ArrowLeft, GitCompare, Loader2,
   CheckCircle2, XCircle, AlertTriangle, MinusCircle, ArrowRight
 } from "lucide-react";
-import { auditsApi, type AuditJob } from "@/lib/api";
+import { DASHBOARD_HREF, auditsApi, type AuditJob } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
 
@@ -123,12 +122,12 @@ export default function CompareAuditsPage() {
     <div className="min-h-screen bg-slate-950 text-slate-100">
       {/* Top nav */}
       <header className="sticky top-0 z-30 flex items-center gap-4 border-b border-slate-900 bg-slate-950/80 backdrop-blur-xl px-6 py-4">
-        <Link
-          href="/"
+        <a
+          href={DASHBOARD_HREF}
           className="flex items-center gap-2 text-slate-400 hover:text-white transition-colors text-sm"
         >
           <ArrowLeft className="h-4 w-4" /> Dashboard
-        </Link>
+        </a>
         <div className="h-4 w-px bg-slate-800" />
         <div className="flex items-center gap-2">
           <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600/20 border border-indigo-900/40">

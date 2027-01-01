@@ -4,6 +4,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import {
   authApi,
   DemoStore,
+  SESSION_HINT_KEY,
   TokenStore,
   isTokenExpired,
   tryRefreshAccessToken,
@@ -62,11 +63,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     let token = TokenStore.get();
     if (!token) {
-      setState({ user: null, token: null, isLoading: false, isAuthenticated: false, isDemo: false });
-      return;
-    }
-
-    if (isTokenExpired(token)) {
+      if (!TokenStore.hasSessionHint()) {
+        setState({ user: null, token: null, isLoading: false, isAuthenticated: false, isDemo: false });
+        return;
+      }
+      token = await tryRefreshAccessToken();
+      if (hydrateRunIdRef.current !== runId || DemoStore.isEnabled()) {
+        return;
+      }
+      if (!token) {
+        setState({ user: null, token: null, isLoading: false, isAuthenticated: false, isDemo: false });
+        return;
+      }
+    } else if (isTokenExpired(token)) {
       token = await tryRefreshAccessToken();
       if (hydrateRunIdRef.current !== runId || DemoStore.isEnabled()) {
         return;
@@ -123,7 +132,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
 
     const handleStorage = (e: StorageEvent) => {
-      if (e.key === "aegispact_token" || e.key === "aegispact_demo_mode" || e.key === null) {
+      if (e.key === SESSION_HINT_KEY || e.key === "aegispact_demo_mode" || e.key === null) {
         hydrateFromStorage();
       }
     };

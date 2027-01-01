@@ -28,7 +28,7 @@ from app.models import User, Document, ComplianceFramework, Organization, JobSta
 from app.auth import get_password_hash
 
 
-async def test_polish_and_security():
+async def _run_polish_and_security():
     print("Initializing database...")
     await init_db()
     
@@ -161,7 +161,7 @@ async def test_polish_and_security():
 
 async def main():
     try:
-        await test_polish_and_security()
+        await _run_polish_and_security()
     finally:
         # Clean up database file after run
         if os.path.exists(DB_FILE):

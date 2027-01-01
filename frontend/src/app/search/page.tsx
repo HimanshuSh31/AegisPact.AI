@@ -151,14 +151,21 @@ export default function SearchExplorerPage() {
             <div className="space-y-4">
               {results.map((r, idx) => (
                 <div key={idx} className="rounded-xl border border-slate-900 bg-slate-900/20 overflow-hidden hover:border-slate-800 transition-all p-5 space-y-3">
-                  <div className="flex items-center justify-between text-xs font-mono">
-                    <span className="text-indigo-400 font-bold flex items-center gap-1.5">
-                      <HelpCircle className="h-3.5 w-3.5" /> Node #{idx + 1}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                    <div className="flex items-center gap-2">
+                      <span className="text-indigo-400 font-bold flex items-center gap-1.5">
+                        <HelpCircle className="h-3.5 w-3.5" /> Node #{idx + 1}
+                      </span>
+                      {r.section_heading && (
+                        <span className="rounded bg-slate-900 border border-slate-800 px-2 py-0.5 text-[10px] text-slate-300">
+                          {r.section_heading}
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-3">
                       <span className="text-slate-500">Page {r.page_number}</span>
                       <span className="text-emerald-400 font-bold bg-emerald-950/40 border border-emerald-900/30 px-2 py-0.5 rounded-full">
-                        Similarity: {(r.score * 100).toFixed(1)}%
+                        Relevance: {(r.score * 100).toFixed(1)}%
                       </span>
                     </div>
                   </div>

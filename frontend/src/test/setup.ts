@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
+import { TokenStore } from "@/lib/api";
 
 function installMemoryStorage(): Storage {
   const store = new Map<string, string>();
@@ -37,5 +38,6 @@ if (typeof globalThis.localStorage === "undefined" || typeof globalThis.localSto
 
 afterEach(() => {
   cleanup();
+  TokenStore.clear();
   globalThis.localStorage?.clear?.();
 });

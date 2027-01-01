@@ -2,19 +2,10 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import {
-  ArrowLeft,
-  Search,
-  Shield,
-  Clock,
-  MessageSquare,
-  GitCompare,
-  Users,
-  Menu,
-  X,
-} from "lucide-react";
+import { ArrowLeft, Menu, X } from "lucide-react";
 import { APP_BASE_PATH, DemoStore } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { WORKSPACE_NAV_ITEMS } from "@/lib/nav";
 import { useToast } from "@/lib/toast";
 
 interface SubpageHeaderProps {
@@ -24,15 +15,6 @@ interface SubpageHeaderProps {
   rightContent?: React.ReactNode;
   onDemoReset?: () => void;
 }
-
-const NAV_ITEMS = [
-  { href: "/search", label: "Explorer", icon: Search },
-  { href: "/frameworks-builder", label: "Policies", icon: Shield },
-  { href: "/scheduler", label: "Scheduler", icon: Clock },
-  { href: "/chat", label: "Chat", icon: MessageSquare },
-  { href: "/compare", label: "Compare", icon: GitCompare },
-  { href: "/team", label: "Team", icon: Users },
-];
 
 export function SubpageHeader({
   title,
@@ -44,6 +26,8 @@ export function SubpageHeader({
   const { isDemo, user, logout } = useAuth();
   const { info: toastInfo } = useToast();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const userRole = user?.role || (user?.is_admin ? "ADMIN" : "AUDITOR");
 
   return (
     <>
@@ -67,7 +51,7 @@ export function SubpageHeader({
 
           <div className="flex flex-wrap items-center gap-2">
             <nav className="hidden md:flex items-center gap-1.5" aria-label="Workspace tools">
-              {NAV_ITEMS.map(({ href, label, icon: NavIcon }) => {
+              {WORKSPACE_NAV_ITEMS.map(({ href, label, icon: NavIcon }) => {
                 const active = currentPath === href;
                 return (
                   <Link
@@ -87,10 +71,13 @@ export function SubpageHeader({
             </nav>
             {user && !isDemo && (
               <span
-                title={user.email}
-                className="hidden sm:inline-flex items-center rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-1 text-[11px] font-medium text-slate-300"
+                title={`${user.email} (${userRole})`}
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-1 text-[11px] font-medium text-slate-300"
               >
-                {user.full_name}
+                <span>{user.full_name}</span>
+                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-bold text-indigo-300">
+                  {userRole}
+                </span>
               </span>
             )}
             {rightContent}
@@ -111,7 +98,7 @@ export function SubpageHeader({
             aria-label="Mobile workspace tools"
             className="md:hidden mt-3 pt-3 border-t border-slate-900 grid grid-cols-2 sm:grid-cols-3 gap-2"
           >
-            {NAV_ITEMS.map(({ href, label, icon: NavIcon }) => {
+            {WORKSPACE_NAV_ITEMS.map(({ href, label, icon: NavIcon }) => {
               const active = currentPath === href;
               return (
                 <Link

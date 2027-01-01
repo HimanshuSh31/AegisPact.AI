@@ -7,55 +7,68 @@ const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = [".pdf", ".docx", ".txt"];
 
 interface DropZoneProps {
-  onUpload: (file: File) => void;
+  onUpload?: (file: File) => void;
+  onUploadFiles?: (files: File[]) => void;
   onValidationError?: (message: string) => void;
   isUploading: boolean;
   uploadProgress: number;
+  uploadLabel?: string;
 }
 
 export function DropZone({
   onUpload,
+  onUploadFiles,
   onValidationError,
   isUploading,
   uploadProgress,
+  uploadLabel,
 }: DropZoneProps) {
   const [isDragging, setIsDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const validateAndDispatch = useCallback(
-    (file: File | undefined) => {
-      if (!file) return;
-      const lower = file.name.toLowerCase();
-      if (!ALLOWED_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
-        onValidationError?.("Only PDF, DOCX, and TXT contracts are supported.");
-        return;
+    (fileList: FileList | null | undefined) => {
+      if (!fileList || fileList.length === 0) return;
+      const validFiles: File[] = [];
+      for (const file of Array.from(fileList)) {
+        const lower = file.name.toLowerCase();
+        if (!ALLOWED_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
+          onValidationError?.("Only PDF, DOCX, and TXT contracts are supported.");
+          continue;
+        }
+        if (file.size === 0) {
+          onValidationError?.(`"${file.name}" is empty.`);
+          continue;
+        }
+        if (file.size > MAX_UPLOAD_BYTES) {
+          onValidationError?.(`"${file.name}" exceeds the 50 MB client limit.`);
+          continue;
+        }
+        validFiles.push(file);
       }
-      if (file.size === 0) {
-        onValidationError?.("Uploaded file is empty.");
-        return;
+      if (validFiles.length === 0) return;
+      if (onUploadFiles) {
+        onUploadFiles(validFiles);
+      } else if (onUpload) {
+        onUpload(validFiles[0]);
       }
-      if (file.size > MAX_UPLOAD_BYTES) {
-        onValidationError?.("File size exceeds the 50 MB client limit.");
-        return;
-      }
-      onUpload(file);
     },
-    [onUpload, onValidationError]
+    [onUpload, onUploadFiles, onValidationError]
   );
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
       e.preventDefault();
       setIsDragging(false);
-      validateAndDispatch(e.dataTransfer.files[0]);
+      validateAndDispatch(e.dataTransfer.files);
     },
     [validateAndDispatch]
   );
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = e.target.files;
+    validateAndDispatch(files);
     e.target.value = "";
-    validateAndDispatch(file);
   };
 
   return (
@@ -92,6 +105,7 @@ export function DropZone({
         ref={inputRef}
         aria-label="Upload contract file (PDF, DOCX, or TXT)"
         type="file"
+        multiple={Boolean(onUploadFiles)}
         accept=".pdf,.docx,.txt"
         className="hidden"
         onClick={(e) => e.stopPropagation()}
@@ -103,8 +117,8 @@ export function DropZone({
           <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
           <div className="w-full max-w-xs">
             <div className="flex justify-between text-xs text-slate-400 mb-1.5">
-              <span>Uploading &amp; parsing layout...</span>
-              <span className="font-semibold text-white">{uploadProgress}%</span>
+              <span className="truncate">{uploadLabel || "Uploading & parsing layout..."}</span>
+              <span className="font-semibold text-white shrink-0 ml-2">{uploadProgress}%</span>
             </div>
             <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
               <div
@@ -121,10 +135,10 @@ export function DropZone({
           </div>
           <div>
             <p className="text-sm font-semibold text-slate-200">
-              Drop a contract file here
+              Drop contract file{onUploadFiles ? "s" : ""} here
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              PDF, DOCX, or TXT — max 50 MB
+              PDF, DOCX, or TXT — max 50 MB each
             </p>
           </div>
           <span className="text-xs text-indigo-400 font-semibold border border-indigo-900/30 bg-indigo-950/20 rounded-lg px-3 py-1">

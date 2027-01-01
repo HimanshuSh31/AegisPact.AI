@@ -52,7 +52,7 @@ async def init_db() -> None:
         # Import models so they are registered on SQLModel.metadata
         from app import models  # noqa
         await conn.run_sync(SQLModel.metadata.create_all)
-        
+
         # Self-healing migration for legacy schemas (dialect-aware for SQLite & PostgreSQL)
         def upgrade_schema(sync_conn):
             from sqlalchemy import inspect, text
@@ -65,6 +65,15 @@ async def init_db() -> None:
             user_table_quoted = '"user"' if is_pg else "user"
 
             table_names = set(inspector.get_table_names())
+
+            if "organization" in table_names:
+                org_columns = [col["name"] for col in inspector.get_columns("organization")]
+                if "slack_webhook_url" not in org_columns:
+                    sync_conn.execute(text("ALTER TABLE organization ADD COLUMN slack_webhook_url TEXT"))
+                if "notification_email" not in org_columns:
+                    sync_conn.execute(text("ALTER TABLE organization ADD COLUMN notification_email VARCHAR(255)"))
+                if "notify_on_complete" not in org_columns:
+                    sync_conn.execute(text(f"ALTER TABLE organization ADD COLUMN notify_on_complete BOOLEAN DEFAULT {bool_true}"))
 
             # Check user session invalidation & RBAC columns
             if "user" in table_names:
@@ -90,9 +99,11 @@ async def init_db() -> None:
                     json_type = "JSON" if is_pg else "TEXT"
                     sync_conn.execute(text(f"ALTER TABLE audit_job ADD COLUMN telemetry {json_type}"))
 
-            # Check audit_finding human override fields
+            # Check audit_finding human override & remediation fields
             if "audit_finding" in table_names:
                 columns = [col["name"] for col in inspector.get_columns("audit_finding")]
+                if "remediation" not in columns:
+                    sync_conn.execute(text("ALTER TABLE audit_finding ADD COLUMN remediation TEXT"))
                 if "is_overridden" not in columns:
                     sync_conn.execute(text(f"ALTER TABLE audit_finding ADD COLUMN is_overridden BOOLEAN DEFAULT {bool_false}"))
                     sync_conn.execute(text("ALTER TABLE audit_finding ADD COLUMN overridden_status VARCHAR(50)"))
@@ -106,13 +117,14 @@ async def init_db() -> None:
                 if "organization_id" not in fw_columns:
                     sync_conn.execute(text("ALTER TABLE compliance_framework ADD COLUMN organization_id INTEGER"))
 
-            # Check audit_schedule table and active toggle
+            # Check audit_schedule table and active/owner fields
             if "audit_schedule" not in table_names:
                 sync_conn.execute(text(f"""
                     CREATE TABLE audit_schedule (
                         id {pk_type},
                         document_id INTEGER NOT NULL REFERENCES document(id),
                         framework_id INTEGER NOT NULL REFERENCES compliance_framework(id),
+                        created_by_id INTEGER REFERENCES {user_table_quoted}(id),
                         cron_expression VARCHAR(100) DEFAULT '0 0 * * *',
                         is_active BOOLEAN DEFAULT {bool_true},
                         next_run_at {ts_type},
@@ -123,6 +135,25 @@ async def init_db() -> None:
                 sched_columns = [col["name"] for col in inspector.get_columns("audit_schedule")]
                 if "is_active" not in sched_columns:
                     sync_conn.execute(text(f"ALTER TABLE audit_schedule ADD COLUMN is_active BOOLEAN DEFAULT {bool_true}"))
+                if "created_by_id" not in sched_columns:
+                    sync_conn.execute(text("ALTER TABLE audit_schedule ADD COLUMN created_by_id INTEGER"))
+
+            # Check org_activity_log table
+            if "org_activity_log" not in table_names:
+                sync_conn.execute(text(f"""
+                    CREATE TABLE org_activity_log (
+                        id {pk_type},
+                        organization_id INTEGER NOT NULL REFERENCES organization(id),
+                        actor_id INTEGER REFERENCES {user_table_quoted}(id),
+                        actor_email VARCHAR(255) NOT NULL,
+                        action VARCHAR(100) NOT NULL,
+                        resource_type VARCHAR(100) NOT NULL,
+                        resource_id VARCHAR(100),
+                        detail TEXT,
+                        ip_address VARCHAR(64),
+                        created_at {ts_type}
+                    )
+                """))
 
             # Ensure helpful secondary indexes exist on pre-existing schemas
             for idx_sql in (
@@ -132,6 +163,7 @@ async def init_db() -> None:
                 "CREATE INDEX IF NOT EXISTS ix_audit_job_status ON audit_job (status)",
                 "CREATE INDEX IF NOT EXISTS ix_audit_job_started_at ON audit_job (started_at)",
                 "CREATE INDEX IF NOT EXISTS ix_audit_schedule_active_next ON audit_schedule (is_active, next_run_at)",
+                "CREATE INDEX IF NOT EXISTS ix_org_activity_log_org_created ON org_activity_log (organization_id, created_at)",
             ):
                 sync_conn.execute(text(idx_sql))
 

@@ -24,7 +24,7 @@ from app.database import init_db, async_session_maker
 from app.models import User, Document, Organization, ComplianceFramework, AuditJob, AuditSchedule, JobStatus
 
 
-async def test_scheduler_and_exports():
+async def _run_scheduler_and_exports():
     print("Initializing test database...")
     await init_db()
     
@@ -198,7 +198,7 @@ async def test_scheduler_and_exports():
 
 def test_scheduler_and_exports_sync():
     try:
-        asyncio.run(test_scheduler_and_exports())
+        asyncio.run(_run_scheduler_and_exports())
     finally:
         if os.path.exists(DB_FILE):
             try:

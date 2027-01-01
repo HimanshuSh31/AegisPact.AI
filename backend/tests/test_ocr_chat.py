@@ -26,7 +26,7 @@ from app.auth import get_password_hash
 from app.parser import ContractParser
 
 
-async def test_ocr_and_chat():
+async def _run_ocr_and_chat():
     print("Initializing test database...")
     await init_db()
     
@@ -156,7 +156,7 @@ async def test_ocr_and_chat():
 
 def test_ocr_and_chat_sync():
     try:
-        asyncio.run(test_ocr_and_chat())
+        asyncio.run(_run_ocr_and_chat())
     finally:
         if os.path.exists(DB_FILE):
             try:

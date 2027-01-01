@@ -5,6 +5,7 @@ from typing import List, Optional, Dict, Any
 from pydantic import field_validator
 from sqlalchemy import Index, UniqueConstraint
 from sqlmodel import SQLModel, Field, Relationship, JSON, Column
+from app.security_utils import validate_public_https_url
 from app.time_utils import utc_now
 
 # Status Enums
@@ -35,6 +36,9 @@ class UserRole(str, Enum):
 class Organization(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = Field(index=True, unique=True)
+    slack_webhook_url: Optional[str] = Field(default=None)
+    notification_email: Optional[str] = Field(default=None)
+    notify_on_complete: bool = Field(default=True)
     created_at: datetime = Field(default_factory=utc_now)
 
     # Relationships
@@ -128,6 +132,7 @@ class AuditFinding(SQLModel, table=True):
     clause_text: Optional[str] = Field(default=None)  # Extracted citation text from contract
     page_number: Optional[int] = Field(default=None)  # Citation page number
     explanation: str  # Legal auditor's reasoning
+    remediation: Optional[str] = Field(default=None)  # Suggested redline / remediation guidance
     severity: Severity = Field(default=Severity.INFO)
 
     # Relationships
@@ -153,6 +158,21 @@ class OverrideAuditLog(SQLModel, table=True):
     previous_explanation: Optional[str] = Field(default=None)
     new_explanation: str
     created_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class OrgActivityLog(SQLModel, table=True):
+    __tablename__ = "org_activity_log"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    organization_id: int = Field(foreign_key="organization.id", index=True)
+    actor_id: Optional[int] = Field(default=None, foreign_key="user.id", index=True)
+    actor_email: str
+    action: str = Field(index=True)
+    resource_type: str
+    resource_id: Optional[str] = Field(default=None)
+    detail: Optional[str] = Field(default=None)
+    ip_address: Optional[str] = Field(default=None)
+    created_at: datetime = Field(default_factory=utc_now, index=True)
+
 
 # Pydantic schemas for request / response serialization
 def _validate_rules_list(rules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -249,6 +269,40 @@ class PasswordChangeRequest(SQLModel):
         return _validate_password_strength(v)
 
 
+class OrganizationSettingsRead(SQLModel):
+    id: int
+    name: str
+    slack_webhook_url: Optional[str] = None
+    notification_email: Optional[str] = None
+    notify_on_complete: bool = True
+
+
+class OrganizationSettingsUpdate(SQLModel):
+    slack_webhook_url: Optional[str] = None
+    notification_email: Optional[str] = None
+    notify_on_complete: Optional[bool] = None
+
+    @field_validator("slack_webhook_url")
+    @classmethod
+    def _validate_webhook(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            return None
+        return validate_public_https_url(cleaned, resolve_dns=False)
+
+    @field_validator("notification_email")
+    @classmethod
+    def _validate_notif_email(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            return None
+        return _normalize_email(cleaned)
+
+
 class UserLogin(SQLModel):
     email: str
     password: str
@@ -322,6 +376,7 @@ class AuditSchedule(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     document_id: int = Field(foreign_key="document.id", index=True)
     framework_id: int = Field(foreign_key="compliance_framework.id", index=True)
+    created_by_id: Optional[int] = Field(default=None, foreign_key="user.id")
     cron_expression: str = Field(default="0 0 * * *")  # cron scheduler string
     is_active: bool = Field(default=True)
     next_run_at: datetime = Field(default_factory=utc_now)

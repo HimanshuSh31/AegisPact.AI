@@ -6,7 +6,8 @@ import { useSearchParams, useRouter } from "next/navigation";
 import {
   Shield, CheckCircle2, XCircle, AlertTriangle,
   MinusCircle, BarChart3, FileText, Clock, Loader2,
-  BookOpen, ChevronDown, ChevronUp, Eye, History, X
+  BookOpen, ChevronDown, ChevronUp, Eye, History, X,
+  Cpu, ChevronLeft, ChevronRight, Sparkles
 } from "lucide-react";
 import {
   auditsApi, documentsApi, frameworksApi, parseUtcDate,
@@ -19,45 +20,52 @@ import { AuditHeaderSkeleton, FindingCardSkeleton } from "@/lib/skeletons";
 import { useToast } from "@/lib/toast";
 import { useDialogFocus } from "@/lib/useDialogFocus";
 
-// ─── Verdict config ───────────────────────────────────────
-
 const VERDICT: Record<string, { label: string; icon: React.ReactNode; pill: string; bar: string; text: string }> = {
   COMPLIANT: {
     label: "Compliant",
     icon: <CheckCircle2 className="h-4 w-4" />,
     pill: "bg-emerald-950/50 text-emerald-400 border-emerald-900/40",
-    bar:  "bg-emerald-500",
+    bar: "bg-emerald-500",
     text: "text-emerald-400",
   },
   NON_COMPLIANT: {
     label: "Non-Compliant",
     icon: <XCircle className="h-4 w-4" />,
     pill: "bg-rose-950/50 text-rose-400 border-rose-900/40",
-    bar:  "bg-rose-500",
+    bar: "bg-rose-500",
     text: "text-rose-400",
   },
   WARNING: {
     label: "Warning",
     icon: <AlertTriangle className="h-4 w-4" />,
     pill: "bg-amber-950/50 text-amber-400 border-amber-900/40",
-    bar:  "bg-amber-500",
+    bar: "bg-amber-500",
     text: "text-amber-400",
   },
   NEEDS_REVIEW: {
     label: "Needs Review",
     icon: <AlertTriangle className="h-4 w-4" />,
     pill: "bg-amber-950/50 text-amber-400 border-amber-900/40",
-    bar:  "bg-amber-500",
+    bar: "bg-amber-500",
     text: "text-amber-400",
   },
   NOT_APPLICABLE: {
     label: "N/A",
     icon: <MinusCircle className="h-4 w-4" />,
     pill: "bg-slate-900 text-slate-400 border-slate-800",
-    bar:  "bg-slate-600",
+    bar: "bg-slate-600",
     text: "text-slate-400",
   },
 };
+
+function matchesClause(text: string, clause: string | null): boolean {
+  if (!clause || !clause.trim() || !text.trim()) return false;
+  const tLower = text.toLowerCase();
+  const cLower = clause.trim().toLowerCase();
+  if (tLower.includes(cLower) || cLower.includes(tLower)) return true;
+  const words = cLower.split(/\s+/).filter((w) => w.length > 4).slice(0, 5);
+  return words.length > 0 && words.filter((w) => tLower.includes(w)).length >= Math.min(2, words.length);
+}
 
 function renderHighlightedText(fullText: string, clause: string | null): React.ReactNode {
   if (!clause || !clause.trim()) return fullText;
@@ -92,8 +100,6 @@ function renderHighlightedText(fullText: string, clause: string | null): React.R
     </>
   );
 }
-
-// ─── Finding Card ─────────────────────────────────────────
 
 function FindingCard({
   finding,
@@ -166,6 +172,15 @@ function FindingCard({
             <p className="text-sm text-slate-300 leading-relaxed">{finding.explanation}</p>
           </div>
 
+          {finding.remediation && (
+            <div className="rounded-lg bg-indigo-950/20 border border-indigo-900/40 p-4 text-xs text-indigo-200 leading-relaxed space-y-1">
+              <p className="font-bold text-indigo-300 flex items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5" /> Suggested Redline / Remediation
+              </p>
+              <p className="text-slate-300">{finding.remediation}</p>
+            </div>
+          )}
+
           {finding.is_overridden && (
             <div className="rounded-lg bg-orange-950/20 border border-orange-900/30 p-4 text-xs text-orange-300 leading-relaxed">
               <span className="font-bold">Human Auditor Override Applied:</span> Verdict manually updated to <b>{finding.overridden_status}</b>.
@@ -191,8 +206,6 @@ function FindingCard({
     </div>
   );
 }
-
-// ─── Score Ring ───────────────────────────────────────────
 
 function ScoreRing({ score }: { score: number }) {
   const r = 40;
@@ -220,8 +233,6 @@ function ScoreRing({ score }: { score: number }) {
   );
 }
 
-// ─── Ragas Bar ────────────────────────────────────────────
-
 function RagasBar({ label, value }: { label: string; value: number }) {
   const pct = Math.round(value * 100);
   return (
@@ -239,8 +250,6 @@ function RagasBar({ label, value }: { label: string; value: number }) {
     </div>
   );
 }
-
-// ─── Main Component ───────────────────────────────────────
 
 export default function AuditDetailClient() {
   const searchParams = useSearchParams();
@@ -261,15 +270,14 @@ export default function AuditDetailClient() {
 
   const [filter, setFilter] = useState<"ALL" | "COMPLIANT" | "NON_COMPLIANT" | "WARNING" | "NOT_APPLICABLE">("ALL");
 
-  // Override modal state
   const [activeOverrideFinding, setActiveOverrideFinding] = useState<AuditFinding | null>(null);
   const [overrideVerdict, setOverrideVerdict] = useState<string>("COMPLIANT");
   const [overrideExplanation, setOverrideExplanation] = useState<string>("");
   const [savingOverride, setSavingOverride] = useState<boolean>(false);
   const [downloadingPDF, setDownloadingPDF] = useState<boolean>(false);
 
-  // Page layout clause viewer modal state
   const [pagePreview, setPagePreview] = useState<{ data: DocumentPageLayout; highlightClause: string | null } | null>(null);
+  const [previewTab, setPreviewTab] = useState<"text" | "layout">("text");
   const [loadingPagePreview, setLoadingPagePreview] = useState(false);
   const pagePreviewReqRef = useRef(0);
   const overrideDialogRef = useRef<HTMLDivElement>(null);
@@ -288,7 +296,6 @@ export default function AuditDetailClient() {
     if (!authLoading && !isAuthenticated) router.push("/login");
   }, [authLoading, isAuthenticated, router]);
 
-  // Escape-key modal close
   useEffect(() => {
     if (!activeOverrideFinding && !pagePreview && !loadingPagePreview) return;
     const onKey = (e: KeyboardEvent) => {
@@ -348,6 +355,7 @@ export default function AuditDetailClient() {
       const layout = await documentsApi.pageLayout(job.document_id, pageNumber);
       if (pagePreviewReqRef.current !== reqId) return;
       setPagePreview({ data: layout, highlightClause: clauseText });
+      setPreviewTab("text");
     } catch (e: any) {
       if (pagePreviewReqRef.current !== reqId) return;
       toastError("Page Preview Unavailable", e?.message || "Could not load document page layout.");
@@ -395,13 +403,13 @@ export default function AuditDetailClient() {
     }
   };
 
-  const canOverride = Boolean(user && user.role !== "VIEWER" && job?.status === "COMPLETED");
+  const canOverride = Boolean(user && (user.is_admin || user.role !== "VIEWER") && job?.status === "COMPLETED");
   const filtered = findings.filter(f => filter === "ALL" || f.verdict === filter);
 
   const counts = {
-    COMPLIANT:      findings.filter(f => f.verdict === "COMPLIANT").length,
-    NON_COMPLIANT:  findings.filter(f => f.verdict === "NON_COMPLIANT").length,
-    WARNING:        findings.filter(f => f.verdict === "WARNING").length,
+    COMPLIANT: findings.filter(f => f.verdict === "COMPLIANT").length,
+    NON_COMPLIANT: findings.filter(f => f.verdict === "NON_COMPLIANT").length,
+    WARNING: findings.filter(f => f.verdict === "WARNING").length,
     NOT_APPLICABLE: findings.filter(f => f.verdict === "NOT_APPLICABLE").length,
   };
 
@@ -425,7 +433,9 @@ export default function AuditDetailClient() {
               <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
                 job.status === "COMPLETED"
                   ? "border-emerald-900/40 bg-emerald-950/40 text-emerald-400"
-                  : "border-amber-900/30 bg-amber-950/30 text-amber-400"
+                  : job.status === "FAILED"
+                    ? "border-rose-900/40 bg-rose-950/40 text-rose-400"
+                    : "border-amber-900/30 bg-amber-950/30 text-amber-400"
               }`}>
                 {job.status}
               </span>
@@ -457,50 +467,88 @@ export default function AuditDetailClient() {
             </Link>
           </div>
         ) : job ? (
-          <div className="rounded-xl border border-slate-900 bg-slate-900/20 p-6">
-            <div className="flex flex-col sm:flex-row sm:items-start gap-6">
-              {job.status === "COMPLETED" && job.score != null && (
-                <div className="shrink-0">
-                  <ScoreRing score={job.score} />
-                </div>
-              )}
-
-              <div className="flex-1 space-y-4">
+          <div className="space-y-4">
+            {job.status === "FAILED" && job.error_message && (
+              <div className="rounded-xl border border-rose-900/50 bg-rose-950/30 px-5 py-4 flex items-start gap-3 text-sm text-rose-300">
+                <XCircle className="h-5 w-5 text-rose-400 shrink-0 mt-0.5" />
                 <div>
-                  <h1 className="text-lg font-bold text-white">
-                    {document?.name ?? `Document #${job.document_id}`}
-                  </h1>
-                  <p className="text-sm text-slate-400 mt-0.5 flex items-center gap-2">
-                    <BookOpen className="h-3.5 w-3.5" />
-                    {framework?.name ?? `Framework #${job.framework_id}`}
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {[
-                    { label: "Compliant",     val: counts.COMPLIANT,      color: "text-emerald-400" },
-                    { label: "Non-Compliant", val: counts.NON_COMPLIANT,  color: "text-rose-400" },
-                    { label: "Warning",       val: counts.WARNING,        color: "text-amber-400" },
-                    { label: "N/A",           val: counts.NOT_APPLICABLE, color: "text-slate-400" },
-                  ].map(({ label, val, color }) => (
-                    <div key={label} className="rounded-lg border border-slate-900 bg-slate-950/40 px-3 py-2.5 text-center">
-                      <p className={`text-xl font-bold ${color}`}>{val}</p>
-                      <p className="text-[10px] text-slate-500 mt-0.5">{label}</p>
-                    </div>
-                  ))}
+                  <p className="font-bold text-rose-200">Audit Job Failed</p>
+                  <p className="text-xs text-rose-300/90 mt-1 font-mono">{job.error_message}</p>
                 </div>
               </div>
+            )}
 
-              {job.eval_result && (
-                <div className="shrink-0 w-full sm:w-52 space-y-3 p-4 rounded-lg border border-slate-900 bg-slate-950/20">
-                  <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
-                    <BarChart3 className="h-3 w-3" /> Ragas Quality
-                  </p>
-                  <RagasBar label="Faithfulness"     value={job.eval_result.faithfulness ?? 0} />
-                  <RagasBar label="Answer Relevance" value={job.eval_result.answer_relevance ?? 0} />
-                  <RagasBar label="Context Recall"   value={job.eval_result.context_recall ?? 0} />
+            <div className="rounded-xl border border-slate-900 bg-slate-900/20 p-6">
+              <div className="flex flex-col sm:flex-row sm:items-start gap-6">
+                {job.status === "COMPLETED" && job.score != null && (
+                  <div className="shrink-0">
+                    <ScoreRing score={job.score} />
+                  </div>
+                )}
+
+                <div className="flex-1 space-y-4">
+                  <div>
+                    <h1 className="text-lg font-bold text-white">
+                      {document?.name ?? `Document #${job.document_id}`}
+                    </h1>
+                    <p className="text-sm text-slate-400 mt-0.5 flex items-center gap-2">
+                      <BookOpen className="h-3.5 w-3.5" />
+                      {framework?.name ?? `Framework #${job.framework_id}`}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {[
+                      { label: "Compliant", val: counts.COMPLIANT, color: "text-emerald-400" },
+                      { label: "Non-Compliant", val: counts.NON_COMPLIANT, color: "text-rose-400" },
+                      { label: "Warning", val: counts.WARNING, color: "text-amber-400" },
+                      { label: "N/A", val: counts.NOT_APPLICABLE, color: "text-slate-400" },
+                    ].map(({ label, val, color }) => (
+                      <div key={label} className="rounded-lg border border-slate-900 bg-slate-950/40 px-3 py-2.5 text-center">
+                        <p className={`text-xl font-bold ${color}`}>{val}</p>
+                        <p className="text-[10px] text-slate-500 mt-0.5">{label}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  {job.telemetry && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-slate-400">
+                      <span className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-950/60 px-2 py-0.5">
+                        <Cpu className="h-3 w-3 text-indigo-400" />
+                        {job.telemetry.provider || "llm"} / {job.telemetry.model || "default"}
+                      </span>
+                      {job.telemetry.total_tokens != null && (
+                        <span className="rounded-md border border-slate-800 bg-slate-950/60 px-2 py-0.5 font-mono">
+                          {job.telemetry.total_tokens} tokens
+                        </span>
+                      )}
+                      {job.telemetry.total_llm_ms != null && (
+                        <span className="rounded-md border border-slate-800 bg-slate-950/60 px-2 py-0.5 font-mono">
+                          {(job.telemetry.total_llm_ms / 1000).toFixed(2)}s LLM
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
-              )}
+
+                {job.eval_result && (
+                  <div className="shrink-0 w-full sm:w-56 space-y-3 p-4 rounded-lg border border-slate-900 bg-slate-950/20">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+                        <BarChart3 className="h-3 w-3" /> Ragas Quality
+                      </p>
+                      {job.eval_result.eval_mode && (
+                        <span className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-[9px] font-mono text-indigo-300">
+                          {job.eval_result.eval_mode}
+                        </span>
+                      )}
+                    </div>
+                    <RagasBar label="Faithfulness" value={job.eval_result.faithfulness ?? 0} />
+                    <RagasBar label="Answer Relevance" value={job.eval_result.answer_relevance ?? 0} />
+                    <RagasBar label="Context Recall" value={job.eval_result.context_recall ?? 0} />
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         ) : null}
@@ -680,7 +728,7 @@ export default function AuditDetailClient() {
         </div>
       )}
 
-      {/* Interactive Clause Grounding Page Modal */}
+      {/* Interactive Clause & Bounding Box Viewer Modal */}
       {(loadingPagePreview || pagePreview) && (
         <div
           role="dialog"
@@ -692,10 +740,10 @@ export default function AuditDetailClient() {
           <div
             ref={pagePreviewDialogRef}
             tabIndex={-1}
-            className="w-full max-w-2xl max-h-[82vh] flex flex-col rounded-2xl border border-slate-800 bg-slate-950 shadow-2xl overflow-hidden focus:outline-none"
+            className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-2xl border border-slate-800 bg-slate-950 shadow-2xl overflow-hidden focus:outline-none"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-6 py-4">
               <div>
                 <h3 id="page-preview-title" className="text-sm font-bold text-white flex items-center gap-2">
                   <Eye className="h-4 w-4 text-indigo-400" />
@@ -703,29 +751,139 @@ export default function AuditDetailClient() {
                 </h3>
                 {pagePreview && (
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    Showing page {pagePreview.data.page.page_number} of {pagePreview.data.total_pages} with cited clause highlighted
+                    Page {pagePreview.data.page.page_number} of {pagePreview.data.total_pages}
                   </p>
                 )}
               </div>
-              <button
-                type="button"
-                aria-label="Close clause viewer"
-                onClick={closePagePreview}
-                className="rounded-lg border border-slate-800 p-1.5 text-slate-400 hover:text-white transition-colors"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                {pagePreview && (
+                  <>
+                    <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900/60 p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTab("text")}
+                        className={`rounded-md px-2 py-1 font-medium transition-colors ${
+                          previewTab === "text" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        Text &amp; Tables
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTab("layout")}
+                        className={`rounded-md px-2 py-1 font-medium transition-colors ${
+                          previewTab === "layout" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        Layout Map
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Previous page"
+                      disabled={pagePreview.data.page.page_number <= 1 || loadingPagePreview}
+                      onClick={() => handleInspectPage(pagePreview.data.page.page_number - 1, pagePreview.highlightClause)}
+                      className="rounded-lg border border-slate-800 p-1.5 text-slate-400 hover:text-white disabled:opacity-40"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Next page"
+                      disabled={pagePreview.data.page.page_number >= pagePreview.data.total_pages || loadingPagePreview}
+                      onClick={() => handleInspectPage(pagePreview.data.page.page_number + 1, pagePreview.highlightClause)}
+                      className="rounded-lg border border-slate-800 p-1.5 text-slate-400 hover:text-white disabled:opacity-40"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  aria-label="Close clause viewer"
+                  onClick={closePagePreview}
+                  className="rounded-lg border border-slate-800 p-1.5 text-slate-400 hover:text-white transition-colors"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
+
             <div className="flex-1 overflow-y-auto p-6 space-y-4">
               {loadingPagePreview ? (
                 <div className="flex justify-center py-12">
                   <Loader2 className="h-6 w-6 animate-spin text-indigo-400" />
                 </div>
-              ) : pagePreview ? (
-                <pre className="whitespace-pre-wrap font-sans text-xs text-slate-300 leading-relaxed bg-slate-900/40 border border-slate-800 rounded-xl p-4">
-                  {renderHighlightedText(pagePreview.data.page.text, pagePreview.highlightClause)}
-                </pre>
-              ) : null}
+              ) : pagePreview && previewTab === "text" ? (
+                <>
+                  <pre className="whitespace-pre-wrap font-sans text-xs text-slate-300 leading-relaxed bg-slate-900/40 border border-slate-800 rounded-xl p-4">
+                    {renderHighlightedText(pagePreview.data.page.text, pagePreview.highlightClause)}
+                  </pre>
+                  {pagePreview.data.page.tables && pagePreview.data.page.tables.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Extracted Tables</p>
+                      {pagePreview.data.page.tables.map((tbl, idx) => (
+                        <pre key={idx} className="overflow-x-auto rounded-xl bg-slate-900/60 border border-slate-800 p-3 font-mono text-[11px] text-emerald-300">
+                          {tbl.markdown || ""}
+                        </pre>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : pagePreview ? (() => {
+                const pw = pagePreview.data.page.width || 612;
+                const ph = pagePreview.data.page.height || 792;
+                const elements = pagePreview.data.page.layout_elements || [];
+                const tables = pagePreview.data.page.tables || [];
+                return (
+                  <div className="space-y-3">
+                    <p className="text-[11px] text-slate-400">
+                      Visual page coordinate map ({Math.round(pw)}x{Math.round(ph)} pt) — highlighted blocks indicate cited clause matches.
+                    </p>
+                    <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 flex justify-center">
+                      <svg viewBox={`0 0 ${pw} ${ph}`} className="w-full max-w-md rounded-lg bg-slate-950 border border-slate-800 shadow-inner">
+                        {elements.map((el) => {
+                          const bbox = el.bbox && el.bbox.length === 4 ? el.bbox : [36, 40 + el.element_index * 24, pw - 36, 58 + el.element_index * 24];
+                          const [x0, y0, x1, y1] = bbox;
+                          const hit = matchesClause(el.text, pagePreview.highlightClause);
+                          return (
+                            <g key={el.element_index}>
+                              <rect
+                                x={x0}
+                                y={y0}
+                                width={Math.max(8, x1 - x0)}
+                                height={Math.max(8, y1 - y0)}
+                                rx="3"
+                                fill={hit ? "rgba(99,102,241,0.35)" : el.type === "heading" ? "rgba(16,185,129,0.16)" : "rgba(51,65,85,0.35)"}
+                                stroke={hit ? "#818cf8" : el.type === "heading" ? "#34d399" : "#475569"}
+                                strokeWidth={hit ? "2" : "1"}
+                              />
+                              <title>{el.text}</title>
+                            </g>
+                          );
+                        })}
+                        {tables.map((t, idx) => {
+                          const bbox = t.bbox && t.bbox.length === 4 ? t.bbox : [36, ph - 160, pw - 36, ph - 60];
+                          const [x0, y0, x1, y1] = bbox;
+                          return (
+                            <rect
+                              key={`tbl-${idx}`}
+                              x={x0}
+                              y={y0}
+                              width={Math.max(12, x1 - x0)}
+                              height={Math.max(12, y1 - y0)}
+                              rx="4"
+                              fill="rgba(245,158,11,0.18)"
+                              stroke="#f59e0b"
+                              strokeWidth="1.5"
+                            />
+                          );
+                        })}
+                      </svg>
+                    </div>
+                  </div>
+                );
+              })() : null}
             </div>
           </div>
         </div>

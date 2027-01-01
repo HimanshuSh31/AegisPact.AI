@@ -9,11 +9,13 @@ import type {
   AuditSchedule,
   Document,
   Framework,
+  OrgActivityEntry,
+  OrganizationSettings,
   User,
 } from "./api";
 
 const DEMO_FLAG_KEY = "aegispact_demo_mode";
-const DEMO_STATE_KEY = "aegispact_demo_state_v1";
+const DEMO_STATE_KEY = "aegispact_demo_state_v2";
 
 interface DemoChunk {
   page_number: number;
@@ -23,6 +25,8 @@ interface DemoChunk {
 interface DemoState {
   user: User;
   teamUsers?: User[];
+  orgSettings?: OrganizationSettings;
+  activityLog?: OrgActivityEntry[];
   documents: Document[];
   frameworks: Framework[];
   jobs: AuditJob[];
@@ -63,6 +67,37 @@ function buildInitialState(): DemoState {
         is_active: true,
       },
     ],
+    orgSettings: {
+      id: 1,
+      name: "AegisPact Demo Legal",
+      slack_webhook_url: null,
+      notification_email: "compliance@aegispact.ai",
+      notify_on_complete: true,
+    },
+    activityLog: [
+      {
+        id: 1,
+        organization_id: 1,
+        actor_id: 1,
+        actor_email: "demo@aegispact.ai",
+        action: "audit.started",
+        resource_type: "audit_job",
+        resource_id: "102",
+        detail: "Completed audit of 'Acme_Master_SaaS_Agreement_v2.pdf'.",
+        created_at: "2026-12-30T14:16:48Z",
+      },
+      {
+        id: 2,
+        organization_id: 1,
+        actor_id: 1,
+        actor_email: "demo@aegispact.ai",
+        action: "document.uploaded",
+        resource_type: "document",
+        resource_id: "3",
+        detail: "Uploaded 'EU_Subprocessor_DPA_Addendum.docx'.",
+        created_at: "2026-12-31T08:00:00Z",
+      },
+    ],
     documents: [
       {
         id: 1,
@@ -100,6 +135,7 @@ function buildInitialState(): DemoState {
         id: 1,
         name: "SOC 2 & Enterprise SaaS Security",
         description: "Baseline vendor security, encryption, SLA, and breach notification controls.",
+        organization_id: null,
         rules: [
           {
             rule_id: "SOC2-ENC-01",
@@ -131,6 +167,7 @@ function buildInitialState(): DemoState {
         id: 2,
         name: "GDPR Data Processing Addendum",
         description: "EU controller-processor obligations under Articles 28, 32, and Chapter V.",
+        organization_id: null,
         rules: [
           {
             rule_id: "GDPR-ART28-01",
@@ -163,10 +200,19 @@ function buildInitialState(): DemoState {
         started_at: "2026-12-28T09:32:00Z",
         completed_at: "2026-12-28T09:32:42Z",
         run_by_id: 1,
+        telemetry: {
+          provider: "openai",
+          model: "gpt-4o-mini",
+          rules_evaluated: 4,
+          total_tokens: 3420,
+          total_llm_ms: 1920,
+          concurrency: 4,
+        },
         eval_result: {
           faithfulness: 0.91,
           answer_relevance: 0.88,
           context_recall: 0.86,
+          eval_mode: "ragas",
         },
       },
       {
@@ -178,10 +224,19 @@ function buildInitialState(): DemoState {
         started_at: "2026-12-30T14:16:10Z",
         completed_at: "2026-12-30T14:16:48Z",
         run_by_id: 1,
+        telemetry: {
+          provider: "openai",
+          model: "gpt-4o-mini",
+          rules_evaluated: 4,
+          total_tokens: 3180,
+          total_llm_ms: 1750,
+          concurrency: 4,
+        },
         eval_result: {
           faithfulness: 0.96,
           answer_relevance: 0.94,
           context_recall: 0.93,
+          eval_mode: "ragas",
         },
       },
       {
@@ -193,10 +248,19 @@ function buildInitialState(): DemoState {
         started_at: "2026-12-31T08:05:00Z",
         completed_at: "2026-12-31T08:05:31Z",
         run_by_id: 1,
+        telemetry: {
+          provider: "gemini",
+          model: "gemini-2.0-flash",
+          rules_evaluated: 3,
+          total_tokens: 2610,
+          total_llm_ms: 1410,
+          concurrency: 4,
+        },
         eval_result: {
           faithfulness: 0.93,
           answer_relevance: 0.9,
           context_recall: 0.89,
+          eval_mode: "llm_judge",
         },
       },
     ],
@@ -212,6 +276,7 @@ function buildInitialState(): DemoState {
           page_number: 3,
           clause_text: "Section 6.1: Provider encrypts all Customer Data at rest using AES-256 and in transit via TLS 1.2 or higher.",
           explanation: "Section 6.1 explicitly satisfies both AES-256 storage encryption and TLS 1.2+ transport requirements.",
+          remediation: null,
           is_overridden: false,
         },
         {
@@ -224,6 +289,7 @@ function buildInitialState(): DemoState {
           page_number: 5,
           clause_text: "Section 8.2: Provider shall notify Customer within seven (7) business days after verifying an unauthorized disclosure.",
           explanation: "The 7 business day notice window exceeds the required 48-hour breach notification SLA.",
+          remediation: "Amend Section 8.2 to: 'Provider shall notify Customer without undue delay and no later than forty-eight (48) hours after confirming a Security Incident affecting Customer Data.'",
           is_overridden: false,
         },
         {
@@ -236,6 +302,7 @@ function buildInitialState(): DemoState {
           page_number: 7,
           clause_text: "Section 10.1: Provider targets 99.5% availability on a best-efforts basis without explicit service credits.",
           explanation: "Targets 99.5% best-efforts uptime below the 99.9% threshold and omits credit remedies.",
+          remediation: "Revise Section 10.1 to guarantee at least 99.9% monthly uptime backed by tiered service fee credits.",
           is_overridden: false,
         },
         {
@@ -248,6 +315,7 @@ function buildInitialState(): DemoState {
           page_number: 2,
           clause_text: "Section 2.4: Platform is delivered exclusively as a multi-tenant cloud SaaS offering with no on-premise customer hardware.",
           explanation: "Multi-tenant cloud SaaS scope makes physical media tape disposal controls not applicable.",
+          remediation: null,
           is_overridden: false,
         },
       ],
@@ -336,6 +404,7 @@ function buildInitialState(): DemoState {
           page_number: 6,
           clause_text: "Clause 9.3: Processor will delete backups in accordance with standard quarterly rotation schedules unless prohibited by law.",
           explanation: "Primary data deletion timeline is clear, but encrypted backup retention extends up to 90 days.",
+          remediation: "Specify in Clause 9.3 that active customer data is purged within 30 days and backup archives remain isolated and encrypted until scheduled purge <= 60 days.",
           is_overridden: false,
         },
       ],
@@ -346,6 +415,7 @@ function buildInitialState(): DemoState {
         document_id: 2,
         framework_id: 1,
         cron_expression: "0 9 * * 1",
+        is_active: true,
         next_run_at: "2027-01-04T09:00:00Z",
         created_at: "2026-12-30T14:30:00Z",
       },
@@ -385,7 +455,7 @@ function loadState(): DemoState {
         return memoryState;
       }
     } catch {
-      // fall through to seed
+      // fall through
     }
   }
   memoryState = buildInitialState();
@@ -401,6 +471,24 @@ function saveState(state: DemoState): void {
       // ignore quota limits
     }
   }
+}
+
+function pushActivity(state: DemoState, action: string, resource_type: string, resource_id: string | number, detail: string) {
+  const list = state.activityLog ?? [];
+  state.activityLog = [
+    {
+      id: ++state.nextId,
+      organization_id: state.user.organization_id,
+      actor_id: state.user.id,
+      actor_email: state.user.email,
+      action,
+      resource_type,
+      resource_id: String(resource_id),
+      detail,
+      created_at: new Date().toISOString(),
+    },
+    ...list,
+  ].slice(0, 100);
 }
 
 function computeScore(findings: AuditFinding[]): number {
@@ -503,7 +591,12 @@ export const DemoStore = {
       document_id: doc.id,
       document_name: doc.name,
       total_pages: pages.length,
-      page: { ...page, layout_elements: [] },
+      page: {
+        ...page,
+        width: page.width ?? 612,
+        height: page.height ?? 792,
+        layout_elements: page.layout_elements ?? [],
+      },
     };
   },
   getDocument: (id: number): Document => {
@@ -521,8 +614,16 @@ export const DemoStore = {
       .sort((a, b) => a[0] - b[0])
       .map(([page_number, texts]) => ({
         page_number,
+        width: 612,
+        height: 792,
         text: texts.join("\n\n"),
         tables: [],
+        layout_elements: texts.map((txt, idx) => ({
+          element_index: idx,
+          type: idx === 0 ? "heading" : "paragraph",
+          text: txt,
+          bbox: [54, 72 + idx * 92, 558, 140 + idx * 92],
+        })),
       }));
     return {
       ...doc,
@@ -557,6 +658,7 @@ export const DemoStore = {
           { page_number: 1, text: `Ingested contract "${file.name}" covering security safeguards, breach notification within 48 hours, and AES-256 encryption.` },
           { page_number: 2, text: `Liability and service level commitments for "${file.name}" include 99.9% uptime and 30-day termination notice.` },
         ];
+    pushActivity(st, "document.uploaded", "document", newId, `Uploaded '${file.name}'.`);
     saveState(st);
     return doc;
   },
@@ -565,20 +667,27 @@ export const DemoStore = {
     if (st.jobs.some((j) => j.document_id === id)) {
       throw { error: "BadRequest", message: "Cannot delete document referenced by audit jobs.", status_code: 400, request_id: "demo", path: `/documents/${id}` };
     }
+    const existing = st.documents.find((d) => d.id === id);
     st.documents = st.documents.filter((d) => d.id !== id);
     delete st.chunksByDoc[id];
+    pushActivity(st, "document.deleted", "document", id, `Deleted '${existing?.name || id}'.`);
     saveState(st);
     return { status: "success", message: `Document #${id} deleted successfully.` };
   },
-  searchDocument: (id: number, query: string, limit: number): Array<{ score: number; text: string; page_number: number }> => {
+  searchDocument: (id: number, query: string, limit: number): Array<{ score: number; text: string; page_number: number; section_heading?: string | null }> => {
     const st = loadState();
     const chunks = st.chunksByDoc[id] ?? [];
     return chunks
-      .map((c) => ({ score: scoreTokens(query, c.text), text: c.text, page_number: c.page_number }))
+      .map((c) => ({
+        score: scoreTokens(query, c.text),
+        text: c.text,
+        page_number: c.page_number,
+        section_heading: c.text.split(":", 1)[0],
+      }))
       .sort((a, b) => b.score - a.score)
       .slice(0, limit);
   },
-  chatDocument: (id: number, message: string): { answer: string; citations: Array<{ text: string; page_number: number }> } => {
+  chatDocument: (id: number, message: string): { answer: string; citations: Array<{ text: string; page_number: number; section_heading?: string | null }> } => {
     const doc = DemoStore.getDocument(id);
     const matches = DemoStore.searchDocument(id, message, 2);
     const top = matches[0];
@@ -586,15 +695,70 @@ export const DemoStore = {
       answer: top
         ? `Based on ${doc.name} (Page ${top.page_number}), the relevant contract provision states: "${top.text}"`
         : `No specific clause matched "${message}" in ${doc.name}. Try querying encryption, breach notice, SLA, or subprocessors.`,
-      citations: matches.map((m) => ({ text: m.text, page_number: m.page_number })),
+      citations: matches.map((m) => ({ text: m.text, page_number: m.page_number, section_heading: m.section_heading })),
     };
   },
 
   listFrameworks: (): Framework[] => [...loadState().frameworks],
+  seedDefaultFrameworks: (): { status: string; created: number } => {
+    const st = loadState();
+    const names = new Set(st.frameworks.map((f) => f.name));
+    const extras: Array<Omit<Framework, "id">> = [
+      {
+        name: "HIPAA Business Associate Agreement",
+        description: "Protected Health Information (PHI) safeguards and breach reporting obligations.",
+        organization_id: null,
+        rules: [
+          {
+            rule_id: "HIPAA-PHI-01",
+            title: "Permitted PHI Uses & Disclosures",
+            description: "Business Associate may use or disclose PHI only as permitted by the BAA or required by law.",
+            severity: "HIGH",
+          },
+          {
+            rule_id: "HIPAA-BR-02",
+            title: "PHI Breach Reporting Timeline",
+            description: "Must report unauthorized PHI disclosures or security incidents promptly without unreasonable delay.",
+            severity: "HIGH",
+          },
+        ],
+      },
+      {
+        name: "Mutual NDA Standard Playbook",
+        description: "Standard commercial confidentiality, exclusions, term, and return/destruction checks.",
+        organization_id: null,
+        rules: [
+          {
+            rule_id: "NDA-DEF-01",
+            title: "Confidential Information Exclusions",
+            description: "Must include standard exclusions for public domain and prior independent knowledge.",
+            severity: "MEDIUM",
+          },
+          {
+            rule_id: "NDA-TERM-02",
+            title: "Confidentiality Survival Period",
+            description: "Confidentiality obligations should survive for 3 to 5 years.",
+            severity: "MEDIUM",
+          },
+        ],
+      },
+    ];
+    let created = 0;
+    for (const item of extras) {
+      if (!names.has(item.name)) {
+        st.frameworks.push({ id: ++st.nextId, ...item });
+        created += 1;
+      }
+    }
+    pushActivity(st, "framework.seeded_defaults", "framework", "global", `Seeded ${created} starter templates.`);
+    saveState(st);
+    return { status: "success", created };
+  },
   createFramework: (data: { name: string; description: string; rules: Framework["rules"] }): Framework => {
     const st = loadState();
-    const fw: Framework = { id: ++st.nextId, name: data.name, description: data.description, rules: data.rules };
+    const fw: Framework = { id: ++st.nextId, name: data.name, description: data.description, organization_id: st.user.organization_id, rules: data.rules };
     st.frameworks.push(fw);
+    pushActivity(st, "framework.created", "framework", fw.id, `Created framework '${fw.name}'.`);
     saveState(st);
     return fw;
   },
@@ -602,15 +766,24 @@ export const DemoStore = {
     const st = loadState();
     const fw = st.frameworks.find((f) => f.id === id);
     if (!fw) throw { error: "NotFound", message: "Framework not found", status_code: 404, request_id: "demo", path: `/frameworks/${id}` };
+    if (fw.organization_id == null) {
+      throw { error: "Forbidden", message: "Global templates are read-only; clone to customize.", status_code: 403, request_id: "demo", path: `/frameworks/${id}` };
+    }
     if (data.name !== undefined) fw.name = data.name;
     if (data.description !== undefined) fw.description = data.description;
     if (data.rules !== undefined) fw.rules = data.rules;
+    pushActivity(st, "framework.updated", "framework", fw.id, `Updated framework '${fw.name}'.`);
     saveState(st);
     return { ...fw };
   },
   deleteFramework: (id: number): { status: string; message: string } => {
     const st = loadState();
+    const fw = st.frameworks.find((f) => f.id === id);
+    if (fw && fw.organization_id == null) {
+      throw { error: "Forbidden", message: "Cannot delete global starter templates.", status_code: 403, request_id: "demo", path: `/frameworks/${id}` };
+    }
     st.frameworks = st.frameworks.filter((f) => f.id !== id);
+    pushActivity(st, "framework.deleted", "framework", id, `Deleted framework '${fw?.name || id}'.`);
     saveState(st);
     return { status: "success", message: `Framework #${id} deleted successfully.` };
   },
@@ -644,6 +817,7 @@ export const DemoStore = {
         page_number: chunk.page_number,
         clause_text: chunk.text,
         explanation: `Demo audit check against "${rule.title}" evaluated section on page ${chunk.page_number}.`,
+        remediation: verdict === "COMPLIANT" ? null : `Consider adding explicit language addressing "${rule.title}" (${rule.rule_id}).`,
         is_overridden: false,
       };
     });
@@ -657,10 +831,19 @@ export const DemoStore = {
       started_at: now,
       completed_at: now,
       run_by_id: 1,
-      eval_result: { faithfulness: 0.94, answer_relevance: 0.91, context_recall: 0.89 },
+      telemetry: {
+        provider: "openai",
+        model: "gpt-4o-mini",
+        rules_evaluated: fw.rules.length,
+        total_tokens: fw.rules.length * 780,
+        total_llm_ms: fw.rules.length * 420,
+        concurrency: 4,
+      },
+      eval_result: { faithfulness: 0.94, answer_relevance: 0.91, context_recall: 0.89, eval_mode: "ragas" },
     };
     st.jobs.unshift(job);
     st.findingsByJob[jobId] = findings;
+    pushActivity(st, "audit.started", "audit_job", jobId, `Ran audit of '${doc.name}' with '${fw.name}'.`);
     saveState(st);
     return job;
   },
@@ -694,6 +877,7 @@ export const DemoStore = {
     ];
     const job = st.jobs.find((j) => j.id === jobId);
     if (job) job.score = computeScore(findings);
+    pushActivity(st, "audit.finding_overridden", "audit_finding", findingId, `Job #${jobId} rule ${target.rule_id}: ${prevStatus} -> ${status}.`);
     saveState(st);
     return { ...target };
   },
@@ -813,6 +997,7 @@ export const DemoStore = {
       created_at: new Date().toISOString(),
     };
     st.schedules.unshift(sched);
+    pushActivity(st, "schedule.created", "audit_schedule", sched.id, `Created schedule (${data.cron_expression}).`);
     saveState(st);
     return sched;
   },
@@ -830,12 +1015,14 @@ export const DemoStore = {
       next_run_at: data.cron_expression ? new Date(Date.now() + 3600_000).toISOString() : current.next_run_at,
     };
     st.schedules[idx] = updated;
+    pushActivity(st, "schedule.updated", "audit_schedule", id, `Updated schedule #${id}.`);
     saveState(st);
     return updated;
   },
   deleteSchedule: (id: number): { status: string; message: string } => {
     const st = loadState();
     st.schedules = st.schedules.filter((s) => s.id !== id);
+    pushActivity(st, "schedule.deleted", "audit_schedule", id, `Deleted schedule #${id}.`);
     saveState(st);
     return { status: "success", message: `Schedule #${id} deleted.` };
   },
@@ -851,6 +1038,7 @@ export const DemoStore = {
           full_name: "Sarah Legal Reviewer",
           organization_id: 1,
           is_admin: false,
+          role: "AUDITOR",
           is_active: true,
         },
       ];
@@ -883,6 +1071,7 @@ export const DemoStore = {
       is_active: true,
     };
     st.teamUsers = [...list, member];
+    pushActivity(st, "team.member_created", "user", member.id, `Added ${member.email} (${role}).`);
     saveState(st);
     return member;
   },
@@ -911,9 +1100,44 @@ export const DemoStore = {
     };
     list[idx] = updated;
     st.teamUsers = list;
+    pushActivity(st, "team.member_updated", "user", id, `Updated ${updated.email}.`);
     saveState(st);
     return updated;
   },
+
+  getOrgSettings: (): OrganizationSettings => {
+    const st = loadState();
+    return {
+      ...(st.orgSettings ?? {
+        id: 1,
+        name: "AegisPact Demo Legal",
+        slack_webhook_url: null,
+        notification_email: "compliance@aegispact.ai",
+        notify_on_complete: true,
+      }),
+    };
+  },
+
+  updateOrgSettings: (data: {
+    slack_webhook_url?: string | null;
+    notification_email?: string | null;
+    notify_on_complete?: boolean;
+  }): OrganizationSettings => {
+    const st = loadState();
+    const current = DemoStore.getOrgSettings();
+    const next: OrganizationSettings = {
+      ...current,
+      ...(data.slack_webhook_url !== undefined ? { slack_webhook_url: data.slack_webhook_url || null } : {}),
+      ...(data.notification_email !== undefined ? { notification_email: data.notification_email || null } : {}),
+      ...(data.notify_on_complete !== undefined ? { notify_on_complete: data.notify_on_complete } : {}),
+    };
+    st.orgSettings = next;
+    pushActivity(st, "organization.settings_updated", "organization", next.id, "Updated notification settings.");
+    saveState(st);
+    return next;
+  },
+
+  listActivity: (): OrgActivityEntry[] => [...(loadState().activityLog ?? [])],
 
   changePassword: (currentPassword: string, newPassword: string): { status: string; message: string } => {
     if (!currentPassword) {
@@ -935,7 +1159,6 @@ export const DemoStore = {
       throw { error: "NotFound", message: `Audit Job #${id} not found`, status_code: 404, request_id: "demo", path: `/audits/${id}/retry` };
     }
     const fresh = DemoStore.runAudit(existing.document_id, existing.framework_id);
-    // Re-key new generated findings onto the retried job ID
     const stAfter = loadState();
     const newFindings = (stAfter.findingsByJob[fresh.id] ?? []).map((f) => ({ ...f, audit_job_id: id }));
     stAfter.jobs = stAfter.jobs.filter((j) => j.id !== fresh.id);
@@ -946,6 +1169,7 @@ export const DemoStore = {
       target.score = fresh.score;
       target.started_at = fresh.started_at;
       target.completed_at = fresh.completed_at;
+      target.telemetry = fresh.telemetry;
       target.eval_result = fresh.eval_result;
       stAfter.findingsByJob[id] = newFindings;
       saveState(stAfter);
@@ -961,6 +1185,7 @@ export const DemoStore = {
     }
     st.jobs = st.jobs.filter((j) => j.id !== id);
     delete st.findingsByJob[id];
+    pushActivity(st, "audit.deleted", "audit_job", id, `Deleted audit job #${id}.`);
     saveState(st);
     return { status: "success", message: `Audit job #${id} deleted successfully.` };
   },

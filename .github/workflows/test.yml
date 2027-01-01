@@ -43,7 +43,8 @@ jobs:
           pytest tests/test_advanced_features.py --cov=app --cov-append -v
           pytest tests/test_ocr_chat.py --cov=app --cov-append -v
           pytest tests/test_polish.py --cov=app --cov-append -v
-          pytest tests/test_scheduler_exports.py --cov=app --cov-append --cov-report=term-missing -v
+          pytest tests/test_scheduler_exports.py --cov=app --cov-append -v
+          pytest tests/test_enterprise_enhancements.py --cov=app --cov-append --cov-report=term-missing -v
 
   docker-build-check:
     name: Docker Compose & Image Build Check

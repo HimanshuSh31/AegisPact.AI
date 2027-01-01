@@ -8,11 +8,20 @@ import {
   UserCheck,
   UserX,
   KeyRound,
+  Bell,
+  History,
   Loader2,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
-import { authApi, usersApi, type User } from "@/lib/api";
+import {
+  authApi,
+  organizationApi,
+  parseUtcDate,
+  usersApi,
+  type OrgActivityEntry,
+  type User,
+} from "@/lib/api";
 import { SubpageHeader } from "@/components/SubpageHeader";
 
 export default function TeamPage() {
@@ -22,6 +31,7 @@ export default function TeamPage() {
   const isAdmin = Boolean(user && (user.is_admin || user.role === "ADMIN"));
 
   const [members, setMembers] = useState<User[]>([]);
+  const [activity, setActivity] = useState<OrgActivityEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [forbiddenMessage, setForbiddenMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -37,6 +47,11 @@ export default function TeamPage() {
   const [confirmPw, setConfirmPw] = useState("");
   const [changingPw, setChangingPw] = useState(false);
 
+  const [slackWebhook, setSlackWebhook] = useState("");
+  const [notifEmail, setNotifEmail] = useState("");
+  const [notifyOnComplete, setNotifyOnComplete] = useState(true);
+  const [savingSettings, setSavingSettings] = useState(false);
+
   useEffect(() => {
     if (!authLoading && !isAuthenticated) {
       router.push("/login");
@@ -45,17 +60,31 @@ export default function TeamPage() {
 
   const loadMembers = useCallback(async () => {
     if (!isAuthenticated) return;
-    if (user && !isAdmin) {
-      setMembers([]);
-      setForbiddenMessage("Administrator privileges are required to view or manage team members.");
-      setLoading(false);
-      return;
-    }
     setLoading(true);
     setForbiddenMessage(null);
     try {
-      const list = await usersApi.list();
+      const activityPromise = organizationApi.listActivity(1, 30).catch(() => [] as OrgActivityEntry[]);
+
+      if (user && !isAdmin) {
+        setMembers([]);
+        setForbiddenMessage("Administrator privileges are required to view or manage team members.");
+        setActivity(await activityPromise);
+        setLoading(false);
+        return;
+      }
+
+      const [list, actList, orgCfg] = await Promise.all([
+        usersApi.list(),
+        activityPromise,
+        organizationApi.getSettings().catch(() => null),
+      ]);
       setMembers(list);
+      setActivity(actList);
+      if (orgCfg) {
+        setSlackWebhook(orgCfg.slack_webhook_url || "");
+        setNotifEmail(orgCfg.notification_email || "");
+        setNotifyOnComplete(orgCfg.notify_on_complete);
+      }
     } catch (e: any) {
       if (e?.status_code === 403) {
         setForbiddenMessage(e?.message || "Administrator privileges are required to manage team members.");
@@ -88,6 +117,7 @@ export default function TeamPage() {
       setPassword("");
       setRole("AUDITOR");
       toastSuccess("Member Added", `${created.full_name} added to your organization.`);
+      organizationApi.listActivity(1, 30).then(setActivity).catch(() => {});
     } catch (e: any) {
       toastError("Add Member Failed", e?.message || "Verify administrator access and input fields.");
     } finally {
@@ -104,10 +134,32 @@ export default function TeamPage() {
       const updated = await usersApi.update(member.id, patch);
       setMembers((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
       toastSuccess("Member Updated", `Permissions updated for ${updated.full_name}.`);
+      organizationApi.listActivity(1, 30).then(setActivity).catch(() => {});
     } catch (e: any) {
       toastError("Update Failed", e?.message || "Action not permitted.");
     } finally {
       setUpdatingId(null);
+    }
+  };
+
+  const handleSaveOrgSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSettings(true);
+    try {
+      const updated = await organizationApi.updateSettings({
+        slack_webhook_url: slackWebhook.trim() || null,
+        notification_email: notifEmail.trim() || null,
+        notify_on_complete: notifyOnComplete,
+      });
+      setSlackWebhook(updated.slack_webhook_url || "");
+      setNotifEmail(updated.notification_email || "");
+      setNotifyOnComplete(updated.notify_on_complete);
+      toastSuccess("Settings Saved", "Organization alert preferences updated.");
+      organizationApi.listActivity(1, 30).then(setActivity).catch(() => {});
+    } catch (e: any) {
+      toastError("Save Failed", e?.message || "Ensure Slack webhook uses HTTPS.");
+    } finally {
+      setSavingSettings(false);
     }
   };
 
@@ -128,6 +180,7 @@ export default function TeamPage() {
       setNewPw("");
       setConfirmPw("");
       toastSuccess("Password Updated", res.message);
+      organizationApi.listActivity(1, 30).then(setActivity).catch(() => {});
     } catch (e: any) {
       toastError("Password Update Failed", e?.message || "Verify your current password.");
     } finally {
@@ -153,7 +206,6 @@ export default function TeamPage() {
       />
 
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 grid gap-8 lg:grid-cols-12">
-        {/* Invite Member Form + Account Security */}
         <section className="lg:col-span-4 rounded-xl border border-slate-900 bg-slate-900/20 p-6 space-y-6 h-fit">
           {isAdmin ? (
             <>
@@ -243,7 +295,60 @@ export default function TeamPage() {
             </div>
           )}
 
-          {/* Self-service Password Change (available to all signed-in roles) */}
+          {isAdmin && (
+            <div className="border-t border-slate-900 pt-6 space-y-4">
+              <div>
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Bell className="h-4 w-4 text-indigo-400" /> Alert Notifications
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Configure org-scoped Slack webhook and alert routing.
+                </p>
+              </div>
+              <form onSubmit={handleSaveOrgSettings} className="space-y-3">
+                <div className="space-y-1">
+                  <label htmlFor="org-slack-webhook" className="text-xs font-semibold text-slate-400">Slack Webhook URL (HTTPS)</label>
+                  <input
+                    id="org-slack-webhook"
+                    type="url"
+                    value={slackWebhook}
+                    onChange={(e) => setSlackWebhook(e.target.value)}
+                    placeholder="https://hooks.slack.com/services/..."
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-3.5 py-2 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="org-notif-email" className="text-xs font-semibold text-slate-400">Notification Email Override</label>
+                  <input
+                    id="org-notif-email"
+                    type="email"
+                    value={notifEmail}
+                    onChange={(e) => setNotifEmail(e.target.value)}
+                    placeholder="compliance@company.com"
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-3.5 py-2 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={notifyOnComplete}
+                    onChange={(e) => setNotifyOnComplete(e.target.checked)}
+                    className="rounded border-slate-700 bg-slate-950 text-indigo-600"
+                  />
+                  Send alerts when audits complete or fail
+                </label>
+                <button
+                  type="submit"
+                  disabled={savingSettings}
+                  className="w-full rounded-lg border border-indigo-700/50 bg-indigo-950/30 hover:bg-indigo-900/40 disabled:opacity-50 text-indigo-200 py-2 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                >
+                  {savingSettings ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Bell className="h-3.5 w-3.5" />}
+                  Save Alert Settings
+                </button>
+              </form>
+            </div>
+          )}
+
           <div className={isAdmin ? "border-t border-slate-900 pt-6 space-y-4" : "space-y-4"}>
             <div>
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
@@ -326,107 +431,143 @@ export default function TeamPage() {
           </div>
         </section>
 
-        {/* Organization Members List */}
-        <section className="lg:col-span-8 rounded-xl border border-slate-900 bg-slate-900/20 p-6 space-y-5">
-          <div className="flex items-center justify-between border-b border-slate-900 pb-4">
-            <div>
-              <h2 className="text-base font-bold text-white">Organization Members</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Active users scoped to your organization workspace.
-              </p>
+        <div className="lg:col-span-8 space-y-8">
+          <section className="rounded-xl border border-slate-900 bg-slate-900/20 p-6 space-y-5">
+            <div className="flex items-center justify-between border-b border-slate-900 pb-4">
+              <div>
+                <h2 className="text-base font-bold text-white">Organization Members</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Active users scoped to your organization workspace.
+                </p>
+              </div>
+              <span className="text-xs font-mono text-slate-400">{members.length} users</span>
             </div>
-            <span className="text-xs font-mono text-slate-400">{members.length} users</span>
-          </div>
 
-          {loading ? (
-            <div className="flex justify-center py-16">
-              <Loader2 className="h-6 w-6 animate-spin text-indigo-400" />
-            </div>
-          ) : forbiddenMessage ? (
-            <div className="rounded-xl border border-amber-900/40 bg-amber-950/20 p-6 text-sm text-amber-300">
-              {forbiddenMessage}
-            </div>
-          ) : members.length === 0 ? (
-            <div className="text-center py-16 text-sm text-slate-500">
-              No organization members found.
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {members.map((m) => {
-                const active = m.is_active !== false;
-                const busy = updatingId === m.id;
-                const memberRole = m.role || (m.is_admin ? "ADMIN" : "AUDITOR");
-                return (
-                  <div
-                    key={m.id}
-                    className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-900 bg-slate-950/40 p-4"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-white">{m.full_name}</span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                            memberRole === "ADMIN"
-                              ? "bg-indigo-950/70 text-indigo-300 border border-indigo-800/50"
-                              : memberRole === "VIEWER"
-                                ? "bg-amber-950/60 text-amber-300 border border-amber-800/50"
-                                : "bg-slate-900 text-slate-400 border border-slate-800"
-                          }`}
-                        >
-                          {memberRole === "ADMIN" ? "Admin" : memberRole === "VIEWER" ? "Viewer" : "Auditor"}
-                        </span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                            active
-                              ? "bg-emerald-950/60 text-emerald-400 border border-emerald-900/40"
-                              : "bg-rose-950/60 text-rose-400 border border-rose-900/40"
-                          }`}
-                        >
-                          {active ? "Active" : "Disabled"}
-                        </span>
+            {loading ? (
+              <div className="flex justify-center py-16">
+                <Loader2 className="h-6 w-6 animate-spin text-indigo-400" />
+              </div>
+            ) : forbiddenMessage ? (
+              <div className="rounded-xl border border-amber-900/40 bg-amber-950/20 p-6 text-sm text-amber-300">
+                {forbiddenMessage}
+              </div>
+            ) : members.length === 0 ? (
+              <div className="text-center py-16 text-sm text-slate-500">
+                No organization members found.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {members.map((m) => {
+                  const active = m.is_active !== false;
+                  const busy = updatingId === m.id;
+                  const memberRole = m.role || (m.is_admin ? "ADMIN" : "AUDITOR");
+                  return (
+                    <div
+                      key={m.id}
+                      className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-900 bg-slate-950/40 p-4"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-semibold text-white">{m.full_name}</span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                              memberRole === "ADMIN"
+                                ? "bg-indigo-950/70 text-indigo-300 border border-indigo-800/50"
+                                : memberRole === "VIEWER"
+                                  ? "bg-amber-950/60 text-amber-300 border border-amber-800/50"
+                                  : "bg-slate-900 text-slate-400 border border-slate-800"
+                            }`}
+                          >
+                            {memberRole === "ADMIN" ? "Admin" : memberRole === "VIEWER" ? "Viewer" : "Auditor"}
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                              active
+                                ? "bg-emerald-950/60 text-emerald-400 border border-emerald-900/40"
+                                : "bg-rose-950/60 text-rose-400 border border-rose-900/40"
+                            }`}
+                          >
+                            {active ? "Active" : "Disabled"}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-400 font-mono">{m.email}</p>
                       </div>
-                      <p className="text-xs text-slate-400 font-mono">{m.email}</p>
+
+                      {isAdmin && (
+                        <div className="flex items-center gap-2">
+                          <label htmlFor={`member-role-${m.id}`} className="sr-only">Role for {m.full_name}</label>
+                          <select
+                            id={`member-role-${m.id}`}
+                            disabled={busy}
+                            value={memberRole}
+                            onChange={(e) => {
+                              const next = e.target.value as "ADMIN" | "AUDITOR" | "VIEWER";
+                              handleToggle(m, { role: next, is_admin: next === "ADMIN" });
+                            }}
+                            className="rounded-lg border border-slate-800 bg-slate-900/60 px-2.5 py-1.5 text-xs font-medium text-slate-300 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
+                          >
+                            <option value="ADMIN">Admin</option>
+                            <option value="AUDITOR">Auditor</option>
+                            <option value="VIEWER">Viewer</option>
+                          </select>
+
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleToggle(m, { is_active: !active })}
+                            className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50 transition-colors ${
+                              active
+                                ? "border-rose-900/40 bg-rose-950/20 text-rose-300 hover:bg-rose-950/40"
+                                : "border-emerald-900/40 bg-emerald-950/20 text-emerald-300 hover:bg-emerald-950/40"
+                            }`}
+                          >
+                            {active ? <UserX className="h-3.5 w-3.5" /> : <UserCheck className="h-3.5 w-3.5" />}
+                            {active ? "Disable" : "Activate"}
+                          </button>
+                        </div>
+                      )}
                     </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
 
-                    {isAdmin && (
-                      <div className="flex items-center gap-2">
-                        <label htmlFor={`member-role-${m.id}`} className="sr-only">Role for {m.full_name}</label>
-                        <select
-                          id={`member-role-${m.id}`}
-                          disabled={busy}
-                          value={memberRole}
-                          onChange={(e) => {
-                            const next = e.target.value as "ADMIN" | "AUDITOR" | "VIEWER";
-                            handleToggle(m, { role: next, is_admin: next === "ADMIN" });
-                          }}
-                          className="rounded-lg border border-slate-800 bg-slate-900/60 px-2.5 py-1.5 text-xs font-medium text-slate-300 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
-                        >
-                          <option value="ADMIN">Admin</option>
-                          <option value="AUDITOR">Auditor</option>
-                          <option value="VIEWER">Viewer</option>
-                        </select>
-
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleToggle(m, { is_active: !active })}
-                          className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50 transition-colors ${
-                            active
-                              ? "border-rose-900/40 bg-rose-950/20 text-rose-300 hover:bg-rose-950/40"
-                              : "border-emerald-900/40 bg-emerald-950/20 text-emerald-300 hover:bg-emerald-950/40"
-                          }`}
-                        >
-                          {active ? <UserX className="h-3.5 w-3.5" /> : <UserCheck className="h-3.5 w-3.5" />}
-                          {active ? "Disable" : "Activate"}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+          <section className="rounded-xl border border-slate-900 bg-slate-900/20 p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-900 pb-4">
+              <div>
+                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                  <History className="h-4 w-4 text-indigo-400" /> Organization Activity Log
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Immutable record of security, access, policy, and audit actions.
+                </p>
+              </div>
+              <span className="text-xs font-mono text-slate-400">{activity.length} events</span>
             </div>
-          )}
-        </section>
+
+            {activity.length === 0 ? (
+              <p className="text-xs text-slate-500 py-8 text-center">No activity events logged yet.</p>
+            ) : (
+              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                {activity.map((entry) => (
+                  <div key={entry.id} className="rounded-lg border border-slate-900 bg-slate-950/40 px-4 py-3 text-xs space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="rounded bg-indigo-950/60 border border-indigo-900/40 px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-300">
+                          {entry.action}
+                        </span>
+                        <span className="font-mono text-slate-300">{entry.actor_email}</span>
+                      </div>
+                      <span className="text-slate-500">{parseUtcDate(entry.created_at).toLocaleString()}</span>
+                    </div>
+                    {entry.detail && <p className="text-slate-400">{entry.detail}</p>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
       </div>
     </div>
   );

@@ -285,6 +285,25 @@ def generate_compliance_pdf(
             
         finding_elements.append(Paragraph("<b>Compliance Analysis:</b>", ParagraphStyle("AnalTitle", parent=body_style, fontSize=9, textColor=TEXT_MUTED)))
         finding_elements.append(Paragraph(_safe_text(f.get("explanation")), ParagraphStyle("ExplanationText", parent=body_style, leftIndent=10)))
+
+        if f.get("remediation"):
+            remed_style = ParagraphStyle(
+                "RemediationStyle",
+                parent=body_style,
+                fontSize=9,
+                textColor=colors.HexColor("#1e3a8a"),
+                backColor=colors.HexColor("#eff6ff"),
+                borderColor=colors.HexColor("#bfdbfe"),
+                borderWidth=0.5,
+                borderPadding=6,
+                spaceBefore=5,
+            )
+            finding_elements.append(
+                Paragraph(
+                    f"<b>Suggested Redline / Remediation:</b> {_safe_text(f.get('remediation'))}",
+                    remed_style,
+                )
+            )
         
         # Human Override details if applicable
         if f.get("is_overridden"):

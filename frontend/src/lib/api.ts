@@ -1,13 +1,14 @@
 /**
  * AegisPact.AI — Typed API Client
  * Wraps all /api/v1/ endpoints with proper TypeScript types.
- * Manages JWT auth token from localStorage automatically.
+ * Access JWT is stored strictly in memory and hydrated from the HttpOnly refresh cookie.
  */
 
 import { DemoStore } from "./demo";
 export { DemoStore } from "./demo";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+export const SESSION_HINT_KEY = "aegispact_has_session";
 
 export const APP_BASE_PATH =
   process.env.NEXT_PUBLIC_BASE_PATH !== undefined
@@ -60,14 +61,37 @@ export interface OverrideHistoryEntry {
   created_at: string;
 }
 
+export interface OrganizationSettings {
+  id: number;
+  name: string;
+  slack_webhook_url?: string | null;
+  notification_email?: string | null;
+  notify_on_complete: boolean;
+}
+
+export interface OrgActivityEntry {
+  id: number;
+  organization_id: number;
+  actor_id?: number | null;
+  actor_email: string;
+  action: string;
+  resource_type: string;
+  resource_id?: string | null;
+  detail?: string | null;
+  ip_address?: string | null;
+  created_at: string;
+}
+
 export interface DocumentPageLayout {
   document_id: number;
   document_name: string;
   total_pages: number;
   page: {
     page_number: number;
+    width?: number;
+    height?: number;
     text: string;
-    tables?: Array<{ markdown?: string }>;
+    tables?: Array<{ table_index?: number; bbox?: number[]; markdown?: string }>;
     layout_elements?: Array<{ element_index: number; type: string; text: string; bbox?: number[] }>;
   };
 }
@@ -85,8 +109,11 @@ export interface Document {
     file_name?: string;
     pages?: Array<{
       page_number: number;
+      width?: number;
+      height?: number;
       text: string;
-      tables?: Array<{ markdown?: string }>;
+      tables?: Array<{ table_index?: number; bbox?: number[]; markdown?: string }>;
+      layout_elements?: Array<{ element_index: number; type: string; text: string; bbox?: number[] }>;
     }>;
   } | null;
 }
@@ -102,7 +129,17 @@ export interface Framework {
   id: number;
   name: string;
   description: string;
+  organization_id?: number | null;
   rules: ComplianceRule[];
+}
+
+export interface AuditTelemetry {
+  provider?: string;
+  model?: string;
+  rules_evaluated?: number;
+  total_tokens?: number;
+  total_llm_ms?: number;
+  concurrency?: number;
 }
 
 export interface AuditJob {
@@ -114,10 +151,13 @@ export interface AuditJob {
   started_at: string;
   completed_at: string | null;
   run_by_id?: number;
+  error_message?: string | null;
+  telemetry?: AuditTelemetry | null;
   eval_result?: {
     faithfulness?: number;
     answer_relevance?: number;
     context_recall?: number;
+    eval_mode?: string;
   } | null;
 }
 
@@ -128,6 +168,7 @@ export interface AuditFinding {
   rule_title: string;
   verdict: "COMPLIANT" | "NON_COMPLIANT" | "WARNING" | "NOT_APPLICABLE";
   explanation: string;
+  remediation?: string | null;
   clause_text: string | null;
   page_number: number | null;
   severity?: string;
@@ -141,12 +182,13 @@ export interface TokenResponse {
   token_type: string;
 }
 
-// ─── Auth Token Helpers ───────────────────────────────────
+// ─── Auth Token Helpers (In-Memory Only) ──────────────────
 
 type AuthClearedListener = () => void;
 type TokenChangedListener = (token: string | null) => void;
 const authClearedListeners = new Set<AuthClearedListener>();
 const tokenChangedListeners = new Set<TokenChangedListener>();
+let memoryToken: string | null = null;
 
 export function decodeJwtPayload(token: string): Record<string, any> | null {
   try {
@@ -168,18 +210,38 @@ export function isTokenExpired(token: string | null, leewaySeconds = 15): boolea
 }
 
 export const TokenStore = {
-  get: (): string | null => {
-    if (typeof window === "undefined") return null;
-    return localStorage.getItem("aegispact_token");
-  },
+  get: (): string | null => memoryToken,
   set: (token: string) => {
-    if (typeof window !== "undefined") localStorage.setItem("aegispact_token", token);
+    memoryToken = token;
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.setItem(SESSION_HINT_KEY, "1");
+      } catch {
+        // ignore storage restrictions
+      }
+    }
     tokenChangedListeners.forEach((cb) => cb(token));
   },
   clear: () => {
-    if (typeof window !== "undefined") localStorage.removeItem("aegispact_token");
+    memoryToken = null;
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.removeItem(SESSION_HINT_KEY);
+        localStorage.removeItem("aegispact_token");
+      } catch {
+        // ignore storage restrictions
+      }
+    }
     tokenChangedListeners.forEach((cb) => cb(null));
     authClearedListeners.forEach((cb) => cb());
+  },
+  hasSessionHint: (): boolean => {
+    if (typeof window === "undefined") return false;
+    try {
+      return localStorage.getItem(SESSION_HINT_KEY) === "1";
+    } catch {
+      return false;
+    }
   },
   onCleared: (cb: AuthClearedListener): (() => void) => {
     authClearedListeners.add(cb);
@@ -321,6 +383,39 @@ async function apiFetch<T>(
   return res.json() as Promise<T>;
 }
 
+function uploadWithXhr(
+  file: File,
+  token: string | null,
+  onProgress?: (pct: number) => void
+): Promise<{ status: number; statusText: string; body: string; requestId: string }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_BASE}/documents/upload`, true);
+    xhr.withCredentials = true;
+    if (token) {
+      xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    }
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable && evt.total > 0) {
+        const pct = Math.max(1, Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
+        onProgress?.(pct);
+      }
+    };
+    xhr.onload = () => {
+      resolve({
+        status: xhr.status,
+        statusText: xhr.statusText,
+        body: xhr.responseText || "",
+        requestId: xhr.getResponseHeader("X-Request-ID") || "unknown",
+      });
+    };
+    xhr.onerror = () => reject(new Error("Network error during upload"));
+    const form = new FormData();
+    form.append("file", file);
+    xhr.send(form);
+  });
+}
+
 async function apiDownload(path: string, filename: string): Promise<void> {
   const sentToken = TokenStore.get();
   const headers: Record<string, string> = {};
@@ -437,6 +532,10 @@ export const authApi = {
     }
     return res;
   },
+
+  issueStreamTicket: async (jobId: number): Promise<{ ticket: string; expires_in: number }> => {
+    return apiFetch(`/auth/stream-ticket?job_id=${jobId}`, { method: "POST" });
+  },
 };
 
 // ─── Documents API ────────────────────────────────────────
@@ -466,14 +565,42 @@ export const documentsApi = {
     return apiFetch(`/documents/${id}`);
   },
 
-  upload: async (file: File): Promise<Document> => {
-    if (DemoStore.isEnabled()) return DemoStore.uploadDocument(file);
+  upload: async (file: File, onProgress?: (pct: number) => void): Promise<Document> => {
+    if (DemoStore.isEnabled()) {
+      onProgress?.(60);
+      const doc = await DemoStore.uploadDocument(file);
+      onProgress?.(100);
+      return doc;
+    }
+    if (typeof XMLHttpRequest !== "undefined") {
+      const sentToken = TokenStore.get();
+      let res = await uploadWithXhr(file, sentToken, onProgress);
+      if (res.status === 401) {
+        const refreshed = await resolveRefreshedToken(sentToken);
+        if (refreshed) {
+          res = await uploadWithXhr(file, refreshed, onProgress);
+        }
+      }
+      if (res.status < 200 || res.status >= 300) {
+        let parsed: any = null;
+        try {
+          parsed = JSON.parse(res.body);
+        } catch {
+          parsed = null;
+        }
+        throw normalizeApiError(parsed, res.status, res.statusText, "/documents/upload", res.requestId);
+      }
+      onProgress?.(100);
+      return JSON.parse(res.body) as Document;
+    }
     const form = new FormData();
     form.append("file", file);
-    return apiFetch("/documents/upload", {
+    const doc = await apiFetch<Document>("/documents/upload", {
       method: "POST",
       body: form,
     });
+    onProgress?.(100);
+    return doc;
   },
 
   delete: async (id: number): Promise<{ status: string; message: string }> => {
@@ -481,7 +608,7 @@ export const documentsApi = {
     return apiFetch(`/documents/${id}`, { method: "DELETE" });
   },
 
-  search: async (id: number, query: string, limit = 5): Promise<Array<{ score: number; text: string; page_number: number }>> => {
+  search: async (id: number, query: string, limit = 5): Promise<Array<{ score: number; text: string; page_number: number; section_heading?: string | null }>> => {
     if (DemoStore.isEnabled()) return DemoStore.searchDocument(id, query, limit);
     return apiFetch(`/documents/${id}/search?query=${encodeURIComponent(query)}&top_k=${limit}`);
   },
@@ -491,7 +618,7 @@ export const documentsApi = {
     return apiFetch(`/documents/${id}/pages/${pageNumber}`);
   },
 
-  chat: async (id: number, message: string, history: Array<{ role: string; content: string }>): Promise<{ answer: string; citations: Array<{ text: string; page_number: number }> }> => {
+  chat: async (id: number, message: string, history: Array<{ role: string; content: string }>): Promise<{ answer: string; citations: Array<{ text: string; page_number: number; section_heading?: string | null }> }> => {
     if (DemoStore.isEnabled()) return DemoStore.chatDocument(id, message);
     return apiFetch(`/documents/${id}/chat`, {
       method: "POST",
@@ -522,6 +649,11 @@ export const frameworksApi = {
     return all;
   },
 
+  seedDefaults: async (): Promise<{ status: string; created: number }> => {
+    if (DemoStore.isEnabled()) return DemoStore.seedDefaultFrameworks();
+    return apiFetch("/frameworks/seed-defaults", { method: "POST" });
+  },
+
   create: async (data: {
     name: string;
     description: string;
@@ -547,6 +679,26 @@ export const frameworksApi = {
 };
 
 // ─── Audits API ───────────────────────────────────────────
+
+function buildWsBaseUrl(): string {
+  if (API_BASE.startsWith("http://") || API_BASE.startsWith("https://")) {
+    return API_BASE.replace(/^http/i, "ws");
+  }
+  if (typeof window !== "undefined") {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${window.location.host}${API_BASE}`;
+  }
+  return `ws://localhost:8000${API_BASE}`;
+}
+
+export interface StreamProgressEvent {
+  step: number;
+  total: number;
+  message: string;
+  status?: string;
+  done: boolean;
+  score?: number;
+}
 
 export const auditsApi = {
   run: async (document_id: number, framework_id: number): Promise<AuditJob> => {
@@ -659,19 +811,20 @@ export const auditsApi = {
   },
 
   /**
-   * Streams SSE audit progress using authenticated fetch + ReadableStream
-   * so the Bearer token is sent in Authorization headers rather than URL query strings.
+   * Streams live audit progress using single-use stream-ticket WebSocket when requested,
+   * falling back cleanly to authenticated SSE over fetch ReadableStream.
    */
   streamProgress: (
     jobId: number,
-    onMessage: (data: { step: number; total: number; message: string; status?: string; done: boolean }) => void,
+    onMessage: (data: StreamProgressEvent) => void,
     onDone?: () => void,
-    onError?: () => void
+    onError?: () => void,
+    options?: { preferWebSocket?: boolean }
   ): { close: () => void } => {
     if (DemoStore.isEnabled()) {
       let cancelled = false;
       const timers: ReturnType<typeof setTimeout>[] = [];
-      const steps = [
+      const steps: StreamProgressEvent[] = [
         { step: 1, total: 4, message: "Parsing document layout & tables...", status: "PROCESSING", done: false },
         { step: 2, total: 4, message: "Running Hybrid BM25 + Dense vector retrieval...", status: "PROCESSING", done: false },
         { step: 3, total: 4, message: "Evaluating compliance policy rules...", status: "PROCESSING", done: false },
@@ -694,8 +847,9 @@ export const auditsApi = {
     }
 
     const controller = new AbortController();
+    let activeWs: WebSocket | null = null;
 
-    (async () => {
+    const runSseStream = async () => {
       try {
         const sentToken = TokenStore.get();
         const doFetch = (authToken: string | null) =>
@@ -762,10 +916,74 @@ export const auditsApi = {
           onError?.();
         }
       }
-    })();
+    };
+
+    const runWsWithFallback = async () => {
+      if (!options?.preferWebSocket || typeof WebSocket === "undefined") {
+        await runSseStream();
+        return;
+      }
+      try {
+        const { ticket } = await authApi.issueStreamTicket(jobId);
+        if (controller.signal.aborted) return;
+
+        const wsUrl = `${buildWsBaseUrl()}/ws/audit/${jobId}?ticket=${encodeURIComponent(ticket)}`;
+        const ws = new WebSocket(wsUrl);
+        activeWs = ws;
+        let receivedAnyEvent = false;
+        let finished = false;
+
+        ws.onmessage = (evt) => {
+          if (controller.signal.aborted) return;
+          try {
+            const data = JSON.parse(String(evt.data));
+            if (data?.type === "ping") return;
+            receivedAnyEvent = true;
+            onMessage(data);
+            if (data.done) {
+              finished = true;
+              ws.close();
+              onDone?.();
+            }
+          } catch {
+            // ignore malformed heartbeat frame
+          }
+        };
+
+        ws.onerror = () => {
+          if (controller.signal.aborted || finished) return;
+          ws.close();
+          if (!receivedAnyEvent) {
+            void runSseStream();
+          } else {
+            onError?.();
+          }
+        };
+
+        ws.onclose = () => {
+          if (controller.signal.aborted || finished) return;
+          if (!receivedAnyEvent) {
+            void runSseStream();
+          } else {
+            onError?.();
+          }
+        };
+      } catch {
+        if (!controller.signal.aborted) {
+          await runSseStream();
+        }
+      }
+    };
+
+    void runWsWithFallback();
 
     return {
-      close: () => controller.abort(),
+      close: () => {
+        controller.abort();
+        if (activeWs && activeWs.readyState <= WebSocket.OPEN) {
+          activeWs.close();
+        }
+      },
     };
   },
 };
@@ -826,7 +1044,7 @@ export const schedulesApi = {
   },
 };
 
-// ─── Organization Team API (Admin only) ──────────────────
+// ─── Organization Team, Settings & Activity API ───────────
 
 export const usersApi = {
   list: async (): Promise<User[]> => {
@@ -863,5 +1081,29 @@ export const usersApi = {
       method: "PATCH",
       body: JSON.stringify(data),
     });
+  },
+};
+
+export const organizationApi = {
+  getSettings: async (): Promise<OrganizationSettings> => {
+    if (DemoStore.isEnabled()) return DemoStore.getOrgSettings();
+    return apiFetch("/organization/settings");
+  },
+
+  updateSettings: async (data: {
+    slack_webhook_url?: string | null;
+    notification_email?: string | null;
+    notify_on_complete?: boolean;
+  }): Promise<OrganizationSettings> => {
+    if (DemoStore.isEnabled()) return DemoStore.updateOrgSettings(data);
+    return apiFetch("/organization/settings", {
+      method: "PUT",
+      body: JSON.stringify(data),
+    });
+  },
+
+  listActivity: async (page = 1, limit = 50): Promise<OrgActivityEntry[]> => {
+    if (DemoStore.isEnabled()) return DemoStore.listActivity().slice((page - 1) * limit, page * limit);
+    return apiFetch(`/activity?page=${page}&limit=${limit}`);
   },
 };

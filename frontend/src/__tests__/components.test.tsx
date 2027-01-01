@@ -1,12 +1,14 @@
 import React from "react";
-import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import tailwindConfig from "../../tailwind.config.js";
 import { DropZone } from "@/components/DropZone";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { SubpageHeader } from "@/components/SubpageHeader";
+import { ProgressStream } from "@/components/ProgressStream";
 import { ToastProvider, useToast } from "@/lib/toast";
 import { AuthProvider } from "@/lib/auth";
+import { auditsApi } from "@/lib/api";
 import { Shield } from "lucide-react";
 
 vi.mock("next/link", () => ({
@@ -27,10 +29,14 @@ function ToastTrigger() {
 }
 
 describe("Frontend UI Components & Accessibility", () => {
-  it("DropZone validates size/type and resets file input", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("DropZone validates size/type, supports multi-file callbacks, and resets input", () => {
     const onUpload = vi.fn();
     const onValidationError = vi.fn();
-    render(
+    const { rerender } = render(
       <DropZone
         onUpload={onUpload}
         onValidationError={onValidationError}
@@ -49,6 +55,19 @@ describe("Frontend UI Components & Accessibility", () => {
     fireEvent.change(input, { target: { files: [goodFile] } });
     expect(onUpload).toHaveBeenCalledWith(goodFile);
     expect(input.value).toBe("");
+
+    const onUploadFiles = vi.fn();
+    rerender(
+      <DropZone
+        onUploadFiles={onUploadFiles}
+        onValidationError={onValidationError}
+        isUploading={false}
+        uploadProgress={0}
+      />
+    );
+    const secondFile = new File(["dpa"], "dpa.docx", { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+    fireEvent.change(input, { target: { files: [goodFile, secondFile] } });
+    expect(onUploadFiles).toHaveBeenCalledWith([goodFile, secondFile]);
   });
 
   it("ConfirmDialog closes on Escape and handles Confirm click", () => {
@@ -165,5 +184,24 @@ describe("Frontend UI Components & Accessibility", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it("ProgressStream renders failure state cleanly instead of success checkmark when job fails", async () => {
+    vi.spyOn(auditsApi, "streamProgress").mockImplementation((_jobId, onMessage, onDone) => {
+      onMessage({ step: 1, total: 2, status: "PROCESSING", message: "Running audit...", done: false });
+      onMessage({ step: 2, total: 2, status: "FAILED", message: "LLM inference failed: timeout", done: true });
+      onDone?.();
+      return { close: vi.fn() };
+    });
+
+    const onComplete = vi.fn();
+    render(<ProgressStream jobId={88} onComplete={onComplete} onError={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/FAILED \(100%\)/i)).toBeInTheDocument();
+    });
+    const failedLabel = screen.getByText("LLM inference failed: timeout");
+    expect(failedLabel.className).toContain("text-rose-300");
+    expect(onComplete).toHaveBeenCalledTimes(1);
   });
 });

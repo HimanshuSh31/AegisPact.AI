@@ -1,31 +1,60 @@
-import os
-import html
-import json
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import html
+import json
 import logging
+import smtplib
 import socket
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 from urllib.parse import urlparse
+
+import httpx
 from celery import Celery
 from celery.signals import worker_ready
-from sqlmodel import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
 
 from app.config import settings
+from app.cron import calculate_next_run
 from app.database import async_session_maker, init_db
-from app.models import Document, AuditJob, ComplianceFramework, AuditFinding, JobStatus, FindingStatus, Severity
+from app.evaluator import AuditEvaluator
+from app.models import (
+    AuditFinding,
+    AuditJob,
+    AuditSchedule,
+    ComplianceFramework,
+    Document,
+    FindingStatus,
+    JobStatus,
+    Organization,
+    Severity,
+    User,
+    UserRole,
+)
 from app.parser import ContractParser
 from app.rag_engine import (
-    SemanticChunker, BM25Retriever, DenseRetriever, HybridSearchEngine,
-    LLMAuditor, LLMInferenceError, sanitize_error_message,
+    BM25Retriever,
+    DenseRetriever,
+    HybridSearchEngine,
+    LLMAuditor,
+    LLMInferenceError,
+    SemanticChunker,
+    sanitize_error_message,
 )
-from app.evaluator import AuditEvaluator
-from app.redis_pool import get_redis_client, redis_recently_offline, mark_redis_offline, mark_redis_online
+from app.redis_pool import (
+    get_redis_client,
+    mark_redis_offline,
+    mark_redis_online,
+    redis_recently_offline,
+)
+from app.security_utils import validate_public_https_url
+from app.streaming import audit_stream
 from app.time_utils import utc_now
 
 logger = logging.getLogger("contract_auditor.worker")
 
-# Check if Redis is running
+
 def check_redis_online(redis_url: str) -> bool:
     try:
         parsed = urlparse(redis_url)
@@ -37,11 +66,11 @@ def check_redis_online(redis_url: str) -> bool:
     except Exception:
         return False
 
-# Initialize Celery app
+
 celery_app = Celery(
     "tasks",
     broker=settings.REDIS_URL,
-    backend=settings.REDIS_URL
+    backend=settings.REDIS_URL,
 )
 
 celery_app.conf.update(
@@ -50,18 +79,21 @@ celery_app.conf.update(
     result_serializer="json",
     timezone="UTC",
     enable_utc=True,
+    beat_schedule={
+        "scan-due-audit-schedules": {
+            "task": "app.worker.run_due_schedules_task",
+            "schedule": 30.0,
+        }
+    },
 )
 
-# Enable Eager Mode if explicitly configured or Redis is offline
 if settings.CELERY_ALWAYS_EAGER or not check_redis_online(settings.REDIS_URL):
     logger.warning("Celery Eager Mode enabled (CELERY_ALWAYS_EAGER=True or Redis offline).")
     celery_app.conf.update(
         task_always_eager=True,
-        task_eager_propagates=True
+        task_eager_propagates=True,
     )
 
-# Persistent worker event loop for synchronous Celery worker processes
-# (keeps asyncpg connection pools bound to one consistent loop across tasks)
 _worker_loop: asyncio.AbstractEventLoop | None = None
 
 
@@ -74,7 +106,6 @@ def run_async(coro):
             _worker_loop = asyncio.new_event_loop()
         asyncio.set_event_loop(_worker_loop)
         return _worker_loop.run_until_complete(coro)
-    # Current thread already has a running event loop; run in isolated thread
     with ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(asyncio.run, coro).result()
 
@@ -86,16 +117,12 @@ def _on_worker_ready(**kwargs):
     except Exception as exc:
         logger.warning(f"Worker DB initialization skipped/failed: {exc}")
 
-# ---------------------------------------------------------
-# Celery Tasks
-# ---------------------------------------------------------
 
 @celery_app.task(name="app.worker.process_document_task")
 def process_document_task(document_id: int):
-    """
-    Parses a PDF document asynchronously, extracts layout, and indexes chunks.
-    """
+    """Parses a document asynchronously, extracts layout, and indexes chunks."""
     return run_async(async_process_document(document_id))
+
 
 @celery_app.task(
     bind=True,
@@ -106,18 +133,19 @@ def process_document_task(document_id: int):
     max_retries=3,
 )
 def run_audit_job_task(self, audit_job_id: int):
-    """
-    Executes a compliance framework audit on a document.
-    """
+    """Executes a compliance framework audit on a document."""
     allow_retry = (
         not self.request.called_directly
         and getattr(self.request, "retries", 0) < self.max_retries
     )
     return run_async(async_run_audit_job(audit_job_id, raise_on_llm_error=allow_retry))
 
-# ---------------------------------------------------------
-# Async Implementations
-# ---------------------------------------------------------
+
+@celery_app.task(name="app.worker.run_due_schedules_task")
+def run_due_schedules_task():
+    """Celery Beat periodic task that dispatches due recurring compliance audits."""
+    return run_async(dispatch_due_schedules())
+
 
 async def _publish_job_progress(
     job_id: int,
@@ -138,19 +166,120 @@ async def _publish_job_progress(
     if score is not None:
         payload["score"] = score
     encoded = json.dumps(payload)
+    relayed_via_redis = False
     if not redis_recently_offline():
         try:
             r = get_redis_client()
             await r.setex(f"audit_progress:{job_id}", 3600, encoded)
-            await r.publish(f"audit_stream:{job_id}", encoded)
+            subscribers = await r.publish(f"audit_stream:{job_id}", encoded)
             mark_redis_online()
+            if subscribers and subscribers > 0:
+                relayed_via_redis = True
         except Exception:
             mark_redis_offline()
+    if not relayed_via_redis:
+        await audit_stream._send_local(job_id, payload)
+
+
+async def _resolve_schedule_runner_id(db: AsyncSession, doc: Document, sched: AuditSchedule) -> int:
+    """Return an active user ID for scheduled audit runs (falls back to org admin if creator deactivated)."""
+    for candidate_id in (sched.created_by_id, doc.uploader_id):
+        if candidate_id:
+            candidate = await db.get(User, candidate_id)
+            if candidate and candidate.is_active and candidate.organization_id == doc.organization_id:
+                return candidate.id
+
+    admin_stmt = (
+        select(User)
+        .where(
+            User.organization_id == doc.organization_id,
+            User.is_active == True,
+            User.role == UserRole.ADMIN,
+        )
+        .order_by(User.id.asc())
+    )
+    fallback_admin = (await db.execute(admin_stmt)).scalars().first()
+    if fallback_admin:
+        return fallback_admin.id
+
+    any_stmt = (
+        select(User)
+        .where(User.organization_id == doc.organization_id, User.is_active == True)
+        .order_by(User.id.asc())
+    )
+    fallback_user = (await db.execute(any_stmt)).scalars().first()
+    return fallback_user.id if fallback_user else doc.uploader_id
+
+
+async def dispatch_due_schedules() -> int:
+    """Scan due active schedules under an optional Redis leader lock and enqueue audit jobs."""
+    if not redis_recently_offline():
+        try:
+            r = get_redis_client()
+            acquired = await r.set("cron_scheduler_leader", "1", nx=True, ex=25)
+            mark_redis_online()
+            if not acquired:
+                return 0
+        except Exception:
+            mark_redis_offline()
+
+    now = utc_now()
+    dispatched = 0
+    async with async_session_maker() as db:
+        stmt = select(AuditSchedule).where(
+            AuditSchedule.is_active == True,
+            AuditSchedule.next_run_at <= now,
+        )
+        bind = db.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            stmt = stmt.with_for_update(skip_locked=True)
+        due = (await db.execute(stmt)).scalars().all()
+
+        jobs_to_run_eager: list[int] = []
+        jobs_to_run_celery: list[int] = []
+        for sched in due:
+            doc = await db.get(Document, sched.document_id)
+            fw = await db.get(ComplianceFramework, sched.framework_id)
+            if not doc or not fw:
+                sched.is_active = False
+                db.add(sched)
+                logger.warning("Deactivated orphaned schedule %s", sched.id)
+                continue
+
+            if doc.status == JobStatus.COMPLETED and doc.parsing_result:
+                runner_id = await _resolve_schedule_runner_id(db, doc, sched)
+                job = AuditJob(
+                    document_id=sched.document_id,
+                    framework_id=sched.framework_id,
+                    status=JobStatus.PENDING,
+                    run_by_id=runner_id,
+                )
+                db.add(job)
+                await db.flush()
+                dispatched += 1
+
+                if celery_app.conf.task_always_eager:
+                    jobs_to_run_eager.append(job.id)
+                else:
+                    jobs_to_run_celery.append(job.id)
+
+            sched.next_run_at = calculate_next_run(sched.cron_expression)
+            db.add(sched)
+
+        await db.commit()
+
+        for job_id in jobs_to_run_celery:
+            run_audit_job_task.delay(job_id)
+
+        for job_id in jobs_to_run_eager:
+            asyncio.create_task(async_run_audit_job(job_id))
+
+    return dispatched
 
 
 async def async_process_document(document_id: int):
     logger.info(f"Worker task started: Parsing document {document_id}")
-    
+
     async with async_session_maker() as session:
         result = await session.execute(select(Document).where(Document.id == document_id))
         document = result.scalar_one_or_none()
@@ -162,19 +291,15 @@ async def async_process_document(document_id: int):
             document.status = JobStatus.PROCESSING
             await session.commit()
 
-            # Stage A: Offload sync layout parsing to threadpool
             parser = ContractParser()
             manifest = await asyncio.to_thread(parser.parse_document, document.file_path)
-            
-            # Save parsing result (JSON manifest)
+
             document.parsing_result = manifest
             await session.commit()
 
-            # Stage B: Offload semantic chunking & ingest embeddings
             chunker = SemanticChunker(target_chunk_size=400, overlap=50)
             chunks = await asyncio.to_thread(chunker.chunk_document, manifest)
-            
-            # Store in Vector DB
+
             dense_retriever = DenseRetriever(qdrant_url=settings.QDRANT_URL, ollama_base_url=settings.OLLAMA_BASE_URL)
             await dense_retriever.index_chunks(document.id, chunks)
 
@@ -198,9 +323,8 @@ async def async_process_document(document_id: int):
 
 async def async_run_audit_job(audit_job_id: int, raise_on_llm_error: bool = False):
     logger.info(f"Worker task started: Running audit job {audit_job_id}")
-    
+
     async with async_session_maker() as session:
-        # Load AuditJob with framework and document relations
         result = await session.execute(select(AuditJob).where(AuditJob.id == audit_job_id))
         job = result.scalar_one_or_none()
         if not job:
@@ -212,10 +336,9 @@ async def async_run_audit_job(audit_job_id: int, raise_on_llm_error: bool = Fals
             job.error_message = None
             await session.commit()
 
-            # Fetch associated document and framework
             doc_result = await session.execute(select(Document).where(Document.id == job.document_id))
             document = doc_result.scalar_one_or_none()
-            
+
             fw_result = await session.execute(select(ComplianceFramework).where(ComplianceFramework.id == job.framework_id))
             framework = fw_result.scalar_one_or_none()
 
@@ -235,7 +358,6 @@ async def async_run_audit_job(audit_job_id: int, raise_on_llm_error: bool = Fals
                 message="Preparing semantic chunks & hybrid search indices...",
             )
 
-            # Set up retrievers & LLM Auditor (avoid redundant re-indexing when already indexed)
             chunker = SemanticChunker(target_chunk_size=400, overlap=50)
             chunks = await asyncio.to_thread(chunker.chunk_document, document.parsing_result)
 
@@ -245,57 +367,66 @@ async def async_run_audit_job(audit_job_id: int, raise_on_llm_error: bool = Fals
 
             sparse_retriever = BM25Retriever(chunks)
             hybrid_search = HybridSearchEngine(dense_retriever)
-            auditor = LLMAuditor(
-                ollama_base_url=settings.OLLAMA_BASE_URL,
-                model_name=settings.OLLAMA_MODEL,
-                provider=settings.LLM_PROVIDER,
-            )
 
-            # Store details for evaluation and LLM telemetry
+            sem = asyncio.Semaphore(settings.AUDIT_CONCURRENCY)
+            progress_lock = asyncio.Lock()
+            completed_rules = 0
+
+            async def _audit_single_rule(idx: int, rule: dict):
+                nonlocal completed_rules
+                rule_id = rule.get("rule_id")
+                query = f"{rule.get('title')}: {rule.get('description')}"
+                async with sem:
+                    context = await hybrid_search.retrieve(
+                        document.id,
+                        chunks,
+                        query,
+                        top_k=3,
+                        sparse_retriever=sparse_retriever,
+                    )
+                    rule_auditor = LLMAuditor(
+                        ollama_base_url=settings.OLLAMA_BASE_URL,
+                        model_name=settings.OLLAMA_MODEL,
+                        provider=settings.LLM_PROVIDER,
+                    )
+                    audit_output = await rule_auditor.audit_rule(rule, context)
+                    rule_telemetry = dict(rule_auditor.last_telemetry)
+
+                async with progress_lock:
+                    completed_rules += 1
+                    await _publish_job_progress(
+                        job.id,
+                        step=min(completed_rules + 1, total_steps - 1),
+                        total=total_steps,
+                        status_str="PROCESSING",
+                        message=f"Audited rule {completed_rules}/{len(rules)}: {rule_id or rule.get('title')}",
+                    )
+                return idx, rule, context, audit_output, rule_telemetry
+
+            rule_results = await asyncio.gather(
+                *(_audit_single_rule(idx, rule) for idx, rule in enumerate(rules))
+            )
+            rule_results.sort(key=lambda item: item[0])
+
             questions = []
             retrieved_contexts = []
             answers = []
             total_tokens = 0
             total_llm_ms = 0.0
-
-            findings = []
             total_applicable = 0
             compliant_count = 0
 
-            for idx, rule in enumerate(rules, start=1):
+            for _, rule, context, audit_output, rule_telemetry in rule_results:
                 rule_id = rule.get("rule_id")
-                query = f"{rule.get('title')}: {rule.get('description')}"
-
-                await _publish_job_progress(
-                    job.id,
-                    step=min(idx + 1, total_steps - 1),
-                    total=total_steps,
-                    status_str="PROCESSING",
-                    message=f"Auditing rule {idx}/{len(rules)}: {rule_id or rule.get('title')}...",
-                )
-                
-                # Hybrid Search dense + sparse (shared job-scoped BM25)
-                context = await hybrid_search.retrieve(
-                    document.id,
-                    chunks,
-                    query,
-                    top_k=3,
-                    sparse_retriever=sparse_retriever,
-                )
-                
-                # Run LLM Audit with constrained JSON
-                audit_output = await auditor.audit_rule(rule, context)
-                total_tokens += int(auditor.last_telemetry.get("tokens", 0))
-                total_llm_ms += float(auditor.last_telemetry.get("latency_ms", 0.0))
+                total_tokens += int(rule_telemetry.get("tokens", 0))
+                total_llm_ms += float(rule_telemetry.get("latency_ms", 0.0))
                 status_enum = FindingStatus(audit_output.status)
-                
-                # Exclude NOT_APPLICABLE from score denominator (matching override_finding)
+
                 if status_enum != FindingStatus.NOT_APPLICABLE:
                     total_applicable += 1
                     if status_enum == FindingStatus.COMPLIANT:
                         compliant_count += 1
-                
-                # Create finding
+
                 finding = AuditFinding(
                     audit_job_id=job.id,
                     rule_id=rule_id,
@@ -303,25 +434,24 @@ async def async_run_audit_job(audit_job_id: int, raise_on_llm_error: bool = Fals
                     clause_text=audit_output.clause_text,
                     page_number=audit_output.page_number,
                     explanation=audit_output.explanation,
-                    severity=Severity(audit_output.severity)
+                    remediation=audit_output.remediation,
+                    severity=Severity(audit_output.severity),
                 )
                 session.add(finding)
-                findings.append(finding)
 
-                # Collect for evaluator
                 questions.append(rule.get("description"))
                 retrieved_contexts.append([c["text"] for c in context])
                 answers.append(audit_output.explanation)
 
-            # Compute compliance score percentage
             compliance_score = (compliant_count / total_applicable * 100.0) if total_applicable > 0 else 100.0
             job.score = round(compliance_score, 2)
             job.telemetry = {
-                "provider": auditor.provider,
-                "model": auditor.model_name,
+                "provider": settings.LLM_PROVIDER.lower(),
+                "model": settings.OLLAMA_MODEL,
                 "rules_evaluated": len(rules),
                 "total_tokens": total_tokens,
                 "total_llm_ms": round(total_llm_ms, 2),
+                "concurrency": settings.AUDIT_CONCURRENCY,
             }
 
             await _publish_job_progress(
@@ -332,13 +462,16 @@ async def async_run_audit_job(audit_job_id: int, raise_on_llm_error: bool = Fals
                 message="Computing Ragas quality metrics...",
             )
 
-            # Stage C: Evaluation (Ragas + Structured Logs)
-            evaluator = AuditEvaluator(settings.OLLAMA_BASE_URL)
+            evaluator = AuditEvaluator(
+                settings.OLLAMA_BASE_URL,
+                model_name=settings.OLLAMA_MODEL,
+                provider=settings.LLM_PROVIDER,
+            )
             eval_scores = await evaluator.evaluate_audit(
                 audit_job_id=job.id,
                 questions=questions,
                 retrieved_contexts=retrieved_contexts,
-                answers=answers
+                answers=answers,
             )
             job.eval_result = eval_scores
 
@@ -355,10 +488,9 @@ async def async_run_audit_job(audit_job_id: int, raise_on_llm_error: bool = Fals
                 done=True,
                 score=job.score,
             )
-            
-            # Send notification
+
             await notify_audit_completion(job.id, session)
-            
+
             logger.info(f"Worker task completed: Audit job {audit_job_id} scored {job.score}%.")
             return True
 
@@ -404,49 +536,46 @@ async def async_run_audit_job(audit_job_id: int, raise_on_llm_error: bool = Fals
                         step=1,
                         total=1,
                         status_str="FAILED",
-                        message="Audit job failed.",
+                        message=f"Audit job failed: {safe_err}",
                         done=True,
                     )
-                    # Send failure notification
                     await notify_audit_completion(job_reload.id, session, failed=True, error_msg=safe_err)
             except Exception as db_exc:
                 logger.error(f"Failed to record audit job failure in DB: {sanitize_error_message(str(db_exc))}")
             return False
 
 
-import smtplib
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
-import httpx
-from app.models import User, ComplianceFramework
-
 async def notify_audit_completion(job_id: int, session: AsyncSession, failed: bool = False, error_msg: str = ""):
-    """Send Slack Webhook alerts and SMTP HTML emails to user upon Celery job completion."""
+    """Send org-configured Slack Webhook alerts and SMTP HTML emails upon job completion."""
     try:
-        stmt = select(AuditJob).where(AuditJob.id == job_id)
-        job = (await session.execute(stmt)).scalar_one_or_none()
+        job = (await session.execute(select(AuditJob).where(AuditJob.id == job_id))).scalar_one_or_none()
         if not job:
             return
-            
-        doc_stmt = select(Document).where(Document.id == job.document_id)
-        doc = (await session.execute(doc_stmt)).scalar_one_or_none()
-        
-        fw_stmt = select(ComplianceFramework).where(ComplianceFramework.id == job.framework_id)
-        fw = (await session.execute(fw_stmt)).scalar_one_or_none()
-        
-        user_stmt = select(User).where(User.id == job.run_by_id)
-        user = (await session.execute(user_stmt)).scalar_one_or_none()
-        
+
+        doc = (await session.execute(select(Document).where(Document.id == job.document_id))).scalar_one_or_none()
+        fw = (await session.execute(select(ComplianceFramework).where(ComplianceFramework.id == job.framework_id))).scalar_one_or_none()
+        user = (await session.execute(select(User).where(User.id == job.run_by_id))).scalar_one_or_none()
+        org = (
+            (await session.execute(select(Organization).where(Organization.id == doc.organization_id))).scalar_one_or_none()
+            if doc
+            else None
+        )
+
+        if org is not None and org.notify_on_complete is False:
+            return
+
         doc_name = doc.name if doc else f"Document #{job.document_id}"
         fw_name = fw.name if fw else f"Framework #{job.framework_id}"
-        user_email = user.email if user else None
+        user_email = (org.notification_email if org and org.notification_email else None) or (
+            user.email if user and user.is_active else None
+        )
         user_name = user.full_name if user else "Auditor"
-        
+
         status_text = "FAILED" if failed else "COMPLETED"
         score_text = f"{job.score}%" if (job.score is not None and not failed) else "N/A"
-        
-        # 1. Slack Webhook Dispatch
-        if settings.SLACK_WEBHOOK_URL:
+
+        webhook_url = (org.slack_webhook_url if org and org.slack_webhook_url else None) or settings.SLACK_WEBHOOK_URL
+        if webhook_url:
             color = "#ef4444" if failed else ("#10b981" if (job.score or 0.0) >= 80 else "#f59e0b")
             slack_payload = {
                 "attachments": [
@@ -458,8 +587,8 @@ async def notify_audit_completion(job_id: int, session: AsyncSession, failed: bo
                             {"title": "Document", "value": doc_name, "short": True},
                             {"title": "Framework", "value": fw_name, "short": True},
                             {"title": "Compliance Score", "value": score_text, "short": True},
-                            {"title": "Audited By", "value": user_name, "short": True}
-                        ]
+                            {"title": "Audited By", "value": user_name, "short": True},
+                        ],
                     }
                 ]
             }
@@ -473,21 +602,21 @@ async def notify_audit_completion(job_id: int, session: AsyncSession, failed: bo
                 slack_payload["attachments"][0]["fields"].append(
                     {"title": "Ragas Quality Metrics", "value": f"Faithfulness: {f_score:.2f} | Relevance: {r_score:.2f}", "short": False}
                 )
-            
+
             try:
+                safe_webhook = validate_public_https_url(webhook_url, resolve_dns=True)
                 async with httpx.AsyncClient(timeout=5.0) as client:
-                    await client.post(settings.SLACK_WEBHOOK_URL, json=slack_payload)
+                    await client.post(safe_webhook, json=slack_payload)
                     logger.info(f"Slack webhook dispatched successfully for job {job_id}")
             except Exception as se:
-                logger.warning(f"Failed to send Slack webhook for job {job_id}: {str(se)}")
+                logger.warning(f"Failed to send Slack webhook for job {job_id}: {sanitize_error_message(str(se))}")
 
-        # 2. SMTP Email Dispatch
         if settings.SMTP_HOST and user_email:
             msg = MIMEMultipart("alternative")
             msg["Subject"] = f"[AegisPact.AI] Compliance Audit {status_text} - {doc_name}"
             msg["From"] = settings.SMTP_FROM
             msg["To"] = user_email
-            
+
             safe_user = html.escape(user_name)
             safe_doc = html.escape(doc_name)
             safe_fw = html.escape(fw_name)
@@ -496,14 +625,13 @@ async def notify_audit_completion(job_id: int, session: AsyncSession, failed: bo
             html_content = f"""
             <html>
             <body style="font-family: Arial, sans-serif; background-color: #f8fafc; color: #1e293b; padding: 20px;">
-                <div style="max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 30px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1);">
+                <div style="max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 30px;">
                     <div style="border-bottom: 2px solid #6366f1; padding-bottom: 15px; margin-bottom: 20px;">
-                        <h2 style="color: #6366f1; margin: 0;">🛡️ AegisPact.AI Scorecard</h2>
+                        <h2 style="color: #6366f1; margin: 0;">AegisPact.AI Scorecard</h2>
                         <span style="font-size: 12px; color: #64748b;">Automated Compliance Audit Report</span>
                     </div>
                     <p>Dear {safe_user},</p>
                     <p>Your contract compliance audit job has finished with status <strong>{status_text}</strong>.</p>
-                    
                     <table style="width: 100%; border-collapse: collapse; margin: 20px 0;">
                         <tr style="background: #f1f5f9;">
                             <td style="padding: 10px; font-weight: bold; border: 1px solid #cbd5e1;">Audit Job ID</td>
@@ -523,7 +651,7 @@ async def notify_audit_completion(job_id: int, session: AsyncSession, failed: bo
                         </tr>
                     </table>
             """
-            
+
             if failed:
                 html_content += f"""
                     <div style="background: #fff1f2; border: 1px solid #ffe4e6; border-radius: 6px; padding: 15px; margin-top: 15px; color: #e11d48;">
@@ -536,25 +664,25 @@ async def notify_audit_completion(job_id: int, session: AsyncSession, failed: bo
                 r_score = job.eval_result.get("answer_relevance", 0.0)
                 c_recall = job.eval_result.get("context_recall", 0.0)
                 html_content += f"""
-                    <h3 style="color: #334155; border-top: 1px solid #e2e8f0; padding-top: 15px; margin-top: 20px;">📊 MLOps Ragas Quality Metrics</h3>
+                    <h3 style="color: #334155; border-top: 1px solid #e2e8f0; padding-top: 15px; margin-top: 20px;">MLOps Ragas Quality Metrics</h3>
                     <ul>
                         <li><strong>Faithfulness:</strong> {f_score * 100:.1f}%</li>
                         <li><strong>Answer Relevance:</strong> {r_score * 100:.1f}%</li>
                         <li><strong>Context Recall:</strong> {c_recall * 100:.1f}%</li>
                     </ul>
                 """
-            
+
             html_content += """
                     <p style="margin-top: 30px; font-size: 12px; color: #94a3b8; text-align: center; border-top: 1px solid #f1f5f9; padding-top: 15px;">
-                        This is an automated notification from AegisPact.AI. Please do not reply.
+                        This is an automated notification from AegisPact.AI.
                     </p>
                 </div>
             </body>
             </html>
             """
-            
+
             msg.attach(MIMEText(html_content, "html"))
-            
+
             def send_mail_sync():
                 with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10.0) as server:
                     server.ehlo()
@@ -569,7 +697,7 @@ async def notify_audit_completion(job_id: int, session: AsyncSession, failed: bo
                     if settings.SMTP_USER and settings.SMTP_PASSWORD:
                         server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
                     server.sendmail(settings.SMTP_FROM, user_email, msg.as_string())
-            
+
             try:
                 await asyncio.to_thread(send_mail_sync)
                 logger.info(f"HTML email notification sent successfully to {user_email} for job {job_id}")
@@ -578,4 +706,3 @@ async def notify_audit_completion(job_id: int, session: AsyncSession, failed: bo
 
     except Exception as exc:
         logger.error(f"Error executing notify_audit_completion for job {job_id}: {str(exc)}")
-

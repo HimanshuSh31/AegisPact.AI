@@ -26,7 +26,7 @@ from app.models import User, Document, ComplianceFramework, Organization, AuditJ
 from app.auth import get_password_hash
 
 
-async def test_advanced_features():
+async def _run_advanced_features():
     print("Initializing test database...")
     await init_db()
     
@@ -226,7 +226,7 @@ async def test_advanced_features():
 
 def test_advanced_features_sync():
     try:
-        asyncio.run(test_advanced_features())
+        asyncio.run(_run_advanced_features())
     finally:
         if os.path.exists(DB_FILE):
             try:

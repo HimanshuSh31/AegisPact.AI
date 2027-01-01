@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     OLLAMA_MODEL: str = "llama3:8b"
     LLM_MODEL: Optional[str] = None
     EMBED_MODEL: str = "nomic-embed-text"
+    OPENAI_EMBED_MODEL: str = "text-embedding-3-small"
+    GEMINI_EMBED_MODEL: str = "text-embedding-004"
     OLLAMA_TIMEOUT: float = 30.0
 
     # Pluggable LLM provider & fallback behavior
@@ -40,6 +42,8 @@ class Settings(BaseSettings):
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     GEMINI_API_KEY: Optional[str] = None
     ALLOW_MOCK_LLM: bool = False
+    AUDIT_CONCURRENCY: int = 4
+    SEED_STARTER_FRAMEWORKS: bool = True
 
     # Storage & parser safety limits
     UPLOAD_DIR: str = "./uploads"
@@ -76,6 +80,7 @@ class Settings(BaseSettings):
     def _normalize_settings(self) -> "Settings":
         if self.LLM_MODEL and self.OLLAMA_MODEL == "llama3:8b":
             self.OLLAMA_MODEL = self.LLM_MODEL
+        self.AUDIT_CONCURRENCY = max(1, min(10, int(self.AUDIT_CONCURRENCY or 4)))
         if self.COOKIE_SAMESITE.lower() == "none":
             self.COOKIE_SECURE = True
         if self.ENV.lower() == "production":

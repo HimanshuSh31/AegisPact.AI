@@ -554,6 +554,7 @@ function scoreTokens(query: string, text: string): number {
   for (const tok of qTokens) {
     if (tLower.includes(tok)) hits += 1;
   }
+  if (hits === 0) return 0;
   return Math.min(0.99, Math.round(((hits / qTokens.length) * 0.72 + 0.25) * 100) / 100);
 }
 
@@ -684,6 +685,7 @@ export const DemoStore = {
         page_number: c.page_number,
         section_heading: c.text.split(":", 1)[0],
       }))
+      .filter((r) => r.score > 0)
       .sort((a, b) => b.score - a.score)
       .slice(0, limit);
   },
@@ -912,6 +914,8 @@ export const DemoStore = {
         clause_b: b?.clause_text ?? null,
         explanation_a: a.explanation,
         explanation_b: b?.explanation ?? null,
+        remediation_a: a.remediation ?? null,
+        remediation_b: b?.remediation ?? null,
       });
     }
     for (const b of fB) {
@@ -925,6 +929,8 @@ export const DemoStore = {
           clause_b: b.clause_text,
           explanation_a: null,
           explanation_b: b.explanation,
+          remediation_a: null,
+          remediation_b: b.remediation ?? null,
         });
       }
     }
@@ -1107,14 +1113,18 @@ export const DemoStore = {
 
   getOrgSettings: (): OrganizationSettings => {
     const st = loadState();
+    const raw = st.orgSettings ?? {
+      id: 1,
+      name: "AegisPact Demo Legal",
+      slack_webhook_url: null,
+      notification_email: "compliance@aegispact.ai",
+      notify_on_complete: true,
+    };
+    const configured = Boolean(raw.slack_webhook_url);
     return {
-      ...(st.orgSettings ?? {
-        id: 1,
-        name: "AegisPact Demo Legal",
-        slack_webhook_url: null,
-        notification_email: "compliance@aegispact.ai",
-        notify_on_complete: true,
-      }),
+      ...raw,
+      slack_webhook_url: configured ? "https://hooks.slack.com/••••" : null,
+      slack_webhook_configured: configured,
     };
   },
 
@@ -1124,17 +1134,28 @@ export const DemoStore = {
     notify_on_complete?: boolean;
   }): OrganizationSettings => {
     const st = loadState();
-    const current = DemoStore.getOrgSettings();
-    const next: OrganizationSettings = {
-      ...current,
+    const currentRaw = st.orgSettings ?? {
+      id: 1,
+      name: "AegisPact Demo Legal",
+      slack_webhook_url: null,
+      notification_email: "compliance@aegispact.ai",
+      notify_on_complete: true,
+    };
+    const nextRaw: OrganizationSettings = {
+      ...currentRaw,
       ...(data.slack_webhook_url !== undefined ? { slack_webhook_url: data.slack_webhook_url || null } : {}),
       ...(data.notification_email !== undefined ? { notification_email: data.notification_email || null } : {}),
       ...(data.notify_on_complete !== undefined ? { notify_on_complete: data.notify_on_complete } : {}),
     };
-    st.orgSettings = next;
-    pushActivity(st, "organization.settings_updated", "organization", next.id, "Updated notification settings.");
+    st.orgSettings = nextRaw;
+    pushActivity(st, "organization.settings_updated", "organization", nextRaw.id, "Updated notification settings.");
     saveState(st);
-    return next;
+    const configured = Boolean(nextRaw.slack_webhook_url);
+    return {
+      ...nextRaw,
+      slack_webhook_url: configured ? "https://hooks.slack.com/••••" : null,
+      slack_webhook_configured: configured,
+    };
   },
 
   listActivity: (): OrgActivityEntry[] => [...(loadState().activityLog ?? [])],

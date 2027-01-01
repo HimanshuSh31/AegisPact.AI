@@ -56,12 +56,13 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             log.warning("starter_frameworks_seed_failed", error=str(exc))
 
-    loop_task = asyncio.create_task(cron_scheduler_loop())
+    loop_task = asyncio.create_task(cron_scheduler_loop()) if settings.ENABLE_IN_PROCESS_SCHEDULER else None
     yield
 
-    loop_task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await loop_task
+    if loop_task is not None:
+        loop_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await loop_task
     await close_redis_client()
     await engine.dispose()
     log.info("shutdown", service="AegisPact.AI API")
@@ -169,7 +170,7 @@ async def prometheus_metrics_middleware(request: Request, call_next):
 
 
 @app.get("/metrics", summary="Prometheus metrics endpoint", tags=["System"])
-async def metrics_endpoint(request: Request, db: AsyncSession = Depends(get_db)):
+async def metrics_endpoint(request: Request):
     global _METRICS_DB_LAST_REFRESH
     if settings.METRICS_TOKEN:
         auth_header = request.headers.get("Authorization", "")
@@ -185,17 +186,18 @@ async def metrics_endpoint(request: Request, db: AsyncSession = Depends(get_db))
     now = time.monotonic()
     if now - _METRICS_DB_LAST_REFRESH >= _METRICS_DB_TTL_SECONDS:
         try:
-            stmt_completed = select(text("COUNT(*)")).select_from(text("audit_job")).where(text("status = 'COMPLETED'"))
-            completed_count = (await db.execute(stmt_completed)).scalar() or 0
+            async with async_session_maker() as db:
+                stmt_completed = select(text("COUNT(*)")).select_from(text("audit_job")).where(text("status = 'COMPLETED'"))
+                completed_count = (await db.execute(stmt_completed)).scalar() or 0
 
-            stmt_failed = select(text("COUNT(*)")).select_from(text("audit_job")).where(text("status = 'FAILED'"))
-            failed_count = (await db.execute(stmt_failed)).scalar() or 0
+                stmt_failed = select(text("COUNT(*)")).select_from(text("audit_job")).where(text("status = 'FAILED'"))
+                failed_count = (await db.execute(stmt_failed)).scalar() or 0
 
-            stmt_avg = select(text("AVG(score)")).select_from(text("audit_job")).where(text("status = 'COMPLETED' AND score IS NOT NULL"))
-            avg_score = (await db.execute(stmt_avg)).scalar() or 0.0
+                stmt_avg = select(text("AVG(score)")).select_from(text("audit_job")).where(text("status = 'COMPLETED' AND score IS NOT NULL"))
+                avg_score = (await db.execute(stmt_avg)).scalar() or 0.0
 
-            stmt_docs = select(text("COUNT(*)")).select_from(text("document"))
-            doc_count = (await db.execute(stmt_docs)).scalar() or 0
+                stmt_docs = select(text("COUNT(*)")).select_from(text("document"))
+                doc_count = (await db.execute(stmt_docs)).scalar() or 0
 
             PROM_COMPLETED_AUDITS.set(float(completed_count))
             PROM_FAILED_AUDITS.set(float(failed_count))

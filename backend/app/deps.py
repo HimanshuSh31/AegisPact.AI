@@ -9,34 +9,30 @@ from app.logger import get_logger
 
 log = get_logger(__name__)
 
-allowed_origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()]
+allowed_origins = [o.strip().rstrip("/") for o in settings.CORS_ORIGINS.split(",") if o.strip()]
 
 
 def _build_limiter() -> Limiter:
-    """Try Redis-backed storage; fall back to memory if Redis is unavailable."""
+    """Use Redis-backed rate limiting with automatic in-memory fallback when Redis is unavailable."""
     try:
         import redis as _redis_sync
         r = _redis_sync.from_url(settings.REDIS_URL, socket_connect_timeout=1)
         r.ping()
         log.info("rate_limiter_backend", backend="redis", url=settings.REDIS_URL)
-        return Limiter(
-            key_func=get_remote_address,
-            default_limits=["200/minute"],
-            storage_uri=settings.REDIS_URL,
-            headers_enabled=True,
-        )
     except Exception:
         log.warning(
             "rate_limiter_backend",
-            backend="memory",
-            reason="Redis unavailable — using in-process store",
+            backend="redis_with_memory_fallback",
+            reason="Redis unavailable at boot — enabling automatic in-memory fallback",
         )
-        return Limiter(
-            key_func=get_remote_address,
-            default_limits=["200/minute"],
-            storage_uri="memory://",
-            headers_enabled=True,
-        )
+    return Limiter(
+        key_func=get_remote_address,
+        default_limits=["200/minute"],
+        storage_uri=settings.REDIS_URL,
+        storage_options={"socket_connect_timeout": 0.2, "socket_timeout": 0.2},
+        in_memory_fallback_enabled=True,
+        headers_enabled=True,
+    )
 
 
 limiter = _build_limiter()

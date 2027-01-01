@@ -7,15 +7,16 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 DB_FILE = "./test_enterprise_enhancements.db"
-os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{DB_FILE}"
-os.environ["CELERY_ALWAYS_EAGER"] = "True"
-os.environ["JWT_SECRET"] = "ci_test_secret_key_12345"
+os.environ.setdefault("DATABASE_URL", f"sqlite+aiosqlite:///{DB_FILE}")
+os.environ.setdefault("CELERY_ALWAYS_EAGER", "True")
+os.environ.setdefault("JWT_SECRET", "ci_test_secret_key_12345")
 
-if os.path.exists(DB_FILE):
-    try:
-        os.remove(DB_FILE)
-    except OSError:
-        pass
+if settings_db := os.environ.get("DATABASE_URL", ""):
+    if settings_db.startswith("sqlite") and os.path.exists(DB_FILE):
+        try:
+            os.remove(DB_FILE)
+        except OSError:
+            pass
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -247,21 +248,31 @@ async def _run_enterprise_endpoint_checks():
                 )
                 assert bad_cfg.status_code == 422
 
-                ok_cfg = await client.put(
-                    "/api/v1/organization/settings",
-                    json={
-                        "slack_webhook_url": "https://hooks.slack.com/services/T11/B22/Z33",
-                        "notification_email": "legal-alerts@acme.test",
-                        "notify_on_complete": True,
-                    },
-                    headers=hdr,
-                )
+                with patch(
+                    "app.security_utils.socket.getaddrinfo",
+                    return_value=[(2, 1, 6, "", ("34.197.10.20", 443))],
+                ):
+                    ok_cfg = await client.put(
+                        "/api/v1/organization/settings",
+                        json={
+                            "slack_webhook_url": "https://hooks.slack.com/services/T11/B22/Z33",
+                            "notification_email": "legal-alerts@acme.test",
+                            "notify_on_complete": True,
+                        },
+                        headers=hdr,
+                    )
                 assert ok_cfg.status_code == 200, ok_cfg.text
                 assert ok_cfg.json()["notification_email"] == "legal-alerts@acme.test"
 
                 get_cfg = await client.get("/api/v1/organization/settings", headers=hdr)
                 assert get_cfg.status_code == 200
-                assert get_cfg.json()["slack_webhook_url"] == "https://hooks.slack.com/services/T11/B22/Z33"
+                cfg_json = get_cfg.json()
+                assert cfg_json["slack_webhook_configured"] is True
+                assert "T11/B22/Z33" not in (cfg_json["slack_webhook_url"] or "")
+                assert "hooks.slack.com" in (cfg_json["slack_webhook_url"] or "")
+
+                # GET /documents/{id} must not leak internal server file_path or content_hash
+                # (Verified below after doc1 upload.)
 
                 # 4. Upload deduplication shares disk file safely across two Document rows
                 body = b"Section 1: Security\n\nCustomer data is encrypted with AES-256 and breach notice is 72 hours."
@@ -278,6 +289,11 @@ async def _run_enterprise_endpoint_checks():
                 assert up1.status_code == 200 and up2.status_code == 200
                 doc1_id = up1.json()["id"]
                 doc2_id = up2.json()["id"]
+
+                doc_detail = await client.get(f"/api/v1/documents/{doc1_id}", headers=hdr)
+                assert doc_detail.status_code == 200
+                assert "file_path" not in doc_detail.json()
+                assert "content_hash" not in doc_detail.json()
 
                 async with async_session_maker() as db:
                     d1 = await db.get(Document, doc1_id)
@@ -344,7 +360,7 @@ async def _run_enterprise_endpoint_checks():
                 assert pdf_res.status_code == 200
                 assert pdf_res.content.startswith(b"%PDF")
 
-                # 6. Hybrid Search Explorer returns normalized score + section heading
+                # 6. Hybrid Search Explorer returns normalized score + section heading, [] on zero-match gibberish
                 search_res = await client.get(
                     f"/api/v1/documents/{doc1_id}/search",
                     params={"query": "AES-256 encryption", "top_k": 3},
@@ -353,6 +369,97 @@ async def _run_enterprise_endpoint_checks():
                 assert search_res.status_code == 200
                 assert len(search_res.json()) > 0
                 assert "rrf_score" in search_res.json()[0]
+
+                gibberish_res = await client.get(
+                    f"/api/v1/documents/{doc1_id}/search",
+                    params={"query": "zzzqqqxxxyyyunrelated", "top_k": 3},
+                    headers=hdr,
+                )
+                assert gibberish_res.status_code == 200
+                assert gibberish_res.json() == []
+
+                # Chat response discloses fallback/mode explicitly when LLM is offline
+                chat_res = await client.post(
+                    f"/api/v1/documents/{doc1_id}/chat",
+                    json={"message": "What is the encryption standard?", "history": []},
+                    headers=hdr,
+                )
+                assert chat_res.status_code == 200
+                assert chat_res.json()["mode"] in ("llm", "keyword_fallback")
+                assert isinstance(chat_res.json()["fallback"], bool)
+
+                # Batch audit deduplicates repeated document IDs
+                with patch("app.worker.LLMAuditor.audit_rule", side_effect=fake_audit_rule):
+                    batch_dup = await client.post(
+                        "/api/v1/audits/batch",
+                        json={"document_ids": [doc1_id, doc1_id], "framework_id": custom_fw["id"]},
+                        headers=hdr,
+                    )
+                    assert batch_dup.status_code == 202
+                    assert len(batch_dup.json()) == 1
+
+                # Delete blocks active PENDING/PROCESSING jobs (409)
+                async with async_session_maker() as db:
+                    admin_row = (
+                        await db.execute(select(User).where(User.email == "enterprise_admin@acme.test"))
+                    ).scalar_one()
+                    active_job = AuditJob(
+                        document_id=doc1_id,
+                        framework_id=custom_fw["id"],
+                        status=JobStatus.PROCESSING,
+                        run_by_id=admin_row.id,
+                    )
+                    db.add(active_job)
+                    await db.commit()
+                    await db.refresh(active_job)
+                    active_job_id = active_job.id
+
+                del_active = await client.delete(f"/api/v1/audits/{active_job_id}", headers=hdr)
+                assert del_active.status_code == 409
+
+                # Compare rejects incomplete jobs (409) and includes remediation fields on COMPLETED jobs
+                cmp_incomplete = await client.get(
+                    f"/api/v1/audits/compare?job_a={job_id}&job_b={active_job_id}",
+                    headers=hdr,
+                )
+                assert cmp_incomplete.status_code == 409
+
+                cmp_ok = await client.get(
+                    f"/api/v1/audits/compare?job_a={job_id}&job_b={job_id}",
+                    headers=hdr,
+                )
+                assert cmp_ok.status_code == 200
+                assert any(r.get("remediation_a") for r in cmp_ok.json()["findings_comparison"])
+
+                # VIEWER is blocked from /activity (admin-only audit log)
+                viewer_create = await client.post(
+                    "/api/v1/users",
+                    json={
+                        "email": "viewer_ent@acme.test",
+                        "password": "ViewerPassword123!",
+                        "full_name": "Viewer Ent",
+                        "is_admin": False,
+                        "role": "VIEWER",
+                    },
+                    headers=hdr,
+                )
+                assert viewer_create.status_code == 201
+                v_tok = (
+                    await client.post(
+                        "/api/v1/auth/token",
+                        data={"username": "viewer_ent@acme.test", "password": "ViewerPassword123!"},
+                    )
+                ).json()["access_token"]
+                v_act = await client.get("/api/v1/activity", headers={"Authorization": f"Bearer {v_tok}"})
+                assert v_act.status_code == 403
+
+                # RequestIDMiddleware sanitizes unsafe client X-Request-ID values
+                rid_res = await client.get("/api/v1/health/live", headers={"X-Request-ID": "bad\r\nheader!"})
+                assert "\r" not in rid_res.headers["X-Request-ID"]
+                assert rid_res.headers["X-Request-ID"] != "bad\r\nheader!"
+
+                # Auth logout records auth.logout event
+                await client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {v_tok}"})
 
                 # 7. Deactivated schedule creator falls back to active org admin
                 async with async_session_maker() as db:
@@ -397,6 +504,7 @@ async def _run_enterprise_endpoint_checks():
                 actions = {row["action"] for row in act_res.json()}
                 assert "user.registered" in actions
                 assert "auth.login_succeeded" in actions
+                assert "auth.logout" in actions
                 assert "organization.settings_updated" in actions
                 assert "document.uploaded" in actions
                 assert "framework.created" in actions
@@ -409,8 +517,74 @@ def test_enterprise_endpoints_and_features():
     try:
         asyncio.run(_run_enterprise_endpoint_checks())
     finally:
-        if os.path.exists(DB_FILE):
+        if os.environ.get("DATABASE_URL", "").startswith("sqlite") and os.path.exists(DB_FILE):
             try:
                 os.remove(DB_FILE)
             except OSError:
                 pass
+
+
+def test_audit_hardening_regressions():
+    from app.auth import claim_token_revocation, is_account_locked, record_login_failure, clear_login_failures
+    from app.rag_engine import BM25Retriever
+    from app.security_utils import mask_webhook_url
+
+    # SSRF edge cases: IPv4-mapped IPv6, disallowed port, invalid port, masking
+    for bad in (
+        "https://[::ffff:127.0.0.1]/hook",
+        "https://hooks.slack.com:22/services/T/B/X",
+        "https://hooks.slack.com:99999/services/T/B/X",
+    ):
+        with pytest.raises(ValueError):
+            validate_public_https_url(bad, resolve_dns=False)
+    masked = mask_webhook_url("https://hooks.slack.com/services/T11/B22/Z33")
+    assert masked and "T11" not in masked and "hooks.slack.com" in masked
+
+    # ComplianceAuditOutput rejects garbage LLM status values instead of coercing to WARNING
+    with pytest.raises(ValueError):
+        ComplianceAuditOutput(status="TOTALLY_INVALID_STATUS", explanation="oops", severity="LOW")
+
+    # LLMAuditor._extract_json handles fenced blocks & trailing prose safely
+    parsed = LLMAuditor._extract_json('Here is the audit result:\n```json\n{"status": "COMPLIANT", "explanation": "ok"}\n```\nDone.')
+    assert parsed["status"] == "COMPLIANT"
+    parsed_bare = LLMAuditor._extract_json('Result: {"status": "WARNING", "explanation": "partial"} trailing text')
+    assert parsed_bare["status"] == "WARNING"
+
+    # BM25Retriever filters zero-score chunks cleanly
+    bm25 = BM25Retriever([{"text": "Encryption AES-256 at rest", "page_number": 1}])
+    assert bm25.search("zzzqqqnotpresent") == []
+
+    # Mixed embedding dimensions fall back uniformly to 384-dim mock vectors
+    async def _run_async_hardening():
+        ret = DenseRetriever("http://127.0.0.1:9", "http://127.0.0.1:9", provider="openai")
+        seq = [[0.1] * 8, [0.2] * 384]
+
+        async def fake_get_embedding(_text, client=None):
+            return seq.pop(0)
+
+        with patch.object(ret, "get_embedding", side_effect=fake_get_embedding):
+            await ret.index_chunks(
+                9001,
+                [
+                    {"chunk_id": "c0", "text": "alpha clause", "page_number": 1},
+                    {"chunk_id": "c1", "text": "beta clause", "page_number": 1},
+                ],
+            )
+        cached = DenseRetriever._shared_mock_db["9001"]
+        assert {len(c["vector"]) for c in cached} == {384}
+        DenseRetriever.evict_document(9001)
+
+        # Atomic refresh JTI claim blocks replay
+        assert await claim_token_revocation("jti-test-atomic-1", 9999999999) is True
+        assert await claim_token_revocation("jti-test-atomic-1", 9999999999) is False
+
+        # Per-account brute-force lockout
+        test_email = "lockout_check@example.test"
+        await clear_login_failures(test_email)
+        for _ in range(10):
+            await record_login_failure(test_email)
+        assert await is_account_locked(test_email) is True
+        await clear_login_failures(test_email)
+        assert await is_account_locked(test_email) is False
+
+    asyncio.run(_run_async_hardening())

@@ -36,6 +36,10 @@ if (typeof globalThis.localStorage === "undefined" || typeof globalThis.localSto
   installMemoryStorage();
 }
 
+if (typeof window !== "undefined") {
+  window.scrollTo = (() => {}) as typeof window.scrollTo;
+}
+
 afterEach(() => {
   cleanup();
   TokenStore.clear();

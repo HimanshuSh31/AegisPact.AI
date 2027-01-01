@@ -1,22 +1,33 @@
-FROM python:3.11-slim
+FROM python:3.11-slim AS builder
 
-WORKDIR /workspace
+WORKDIR /build
 
-# Install system dependencies needed for layout parsing and OCR
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     libpq-dev \
-    poppler-utils \
-    tesseract-ocr \
-    ffmpeg \
-    libsm6 \
-    libxext6 \
-    curl \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip wheel --no-cache-dir --wheel-dir /wheels -r requirements.txt
+
+FROM python:3.11-slim
+
+WORKDIR /workspace
+
+# Install only runtime system dependencies needed for Postgres, PDF parsing, OCR, and healthchecks
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq5 \
+    poppler-utils \
+    tesseract-ocr \
+    curl \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /wheels /wheels
+COPY requirements.txt .
+RUN pip install --no-cache-dir --no-index --find-links=/wheels -r requirements.txt \
+    && rm -rf /wheels
 
 COPY . .
 

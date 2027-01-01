@@ -60,9 +60,9 @@ const VERDICT: Record<string, { label: string; icon: React.ReactNode; pill: stri
 
 function matchesClause(text: string, clause: string | null): boolean {
   if (!clause || !clause.trim() || !text.trim()) return false;
-  const tLower = text.toLowerCase();
+  const tLower = text.trim().toLowerCase();
   const cLower = clause.trim().toLowerCase();
-  if (tLower.includes(cLower) || cLower.includes(tLower)) return true;
+  if (tLower.includes(cLower) || (tLower.length >= 4 && cLower.includes(tLower))) return true;
   const words = cLower.split(/\s+/).filter((w) => w.length > 4).slice(0, 5);
   return words.length > 0 && words.filter((w) => tLower.includes(w)).length >= Math.min(2, words.length);
 }

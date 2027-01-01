@@ -1,5 +1,6 @@
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import or_, select
 
@@ -40,28 +41,32 @@ async def create_framework(
     if (await db.execute(dup_stmt)).scalar_one_or_none():
         raise HTTPException(status_code=400, detail="A compliance framework with this name already exists.")
 
-    framework = ComplianceFramework(
-        name=framework_data.name,
-        description=framework_data.description,
-        organization_id=current_user.organization_id,
-        rules=framework_data.rules,
-    )
-    db.add(framework)
-    await db.flush()
-    await record_activity(
-        db,
-        organization_id=current_user.organization_id,
-        actor_id=current_user.id,
-        actor_email=current_user.email,
-        action="framework.created",
-        resource_type="framework",
-        resource_id=framework.id,
-        detail=f"Created framework '{framework.name}' ({len(framework.rules)} rules).",
-        request=request,
-    )
-    await db.commit()
-    await db.refresh(framework)
-    return framework
+    try:
+        framework = ComplianceFramework(
+            name=framework_data.name,
+            description=framework_data.description,
+            organization_id=current_user.organization_id,
+            rules=framework_data.rules,
+        )
+        db.add(framework)
+        await db.flush()
+        await record_activity(
+            db,
+            organization_id=current_user.organization_id,
+            actor_id=current_user.id,
+            actor_email=current_user.email,
+            action="framework.created",
+            resource_type="framework",
+            resource_id=framework.id,
+            detail=f"Created framework '{framework.name}' ({len(framework.rules)} rules).",
+            request=request,
+        )
+        await db.commit()
+        await db.refresh(framework)
+        return framework
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail="A compliance framework with this name already exists.")
 
 
 @router.post(
@@ -158,21 +163,25 @@ async def update_framework(
             raise HTTPException(status_code=400, detail="Rules list cannot be empty")
         fw.rules = payload.rules
 
-    db.add(fw)
-    await record_activity(
-        db,
-        organization_id=current_user.organization_id,
-        actor_id=current_user.id,
-        actor_email=current_user.email,
-        action="framework.updated",
-        resource_type="framework",
-        resource_id=fw.id,
-        detail=f"Updated framework '{fw.name}'.",
-        request=request,
-    )
-    await db.commit()
-    await db.refresh(fw)
-    return fw
+    try:
+        db.add(fw)
+        await record_activity(
+            db,
+            organization_id=current_user.organization_id,
+            actor_id=current_user.id,
+            actor_email=current_user.email,
+            action="framework.updated",
+            resource_type="framework",
+            resource_id=fw.id,
+            detail=f"Updated framework '{fw.name}'.",
+            request=request,
+        )
+        await db.commit()
+        await db.refresh(fw)
+        return fw
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail="A compliance framework with this name already exists.")
 
 
 @router.delete(
@@ -200,17 +209,21 @@ async def delete_framework(
         raise HTTPException(status_code=400, detail="Cannot delete framework currently referenced by audit schedules.")
 
     fw_name = fw.name
-    await db.delete(fw)
-    await record_activity(
-        db,
-        organization_id=current_user.organization_id,
-        actor_id=current_user.id,
-        actor_email=current_user.email,
-        action="framework.deleted",
-        resource_type="framework",
-        resource_id=id,
-        detail=f"Deleted framework '{fw_name}'.",
-        request=request,
-    )
-    await db.commit()
+    try:
+        await db.delete(fw)
+        await record_activity(
+            db,
+            organization_id=current_user.organization_id,
+            actor_id=current_user.id,
+            actor_email=current_user.email,
+            action="framework.deleted",
+            resource_type="framework",
+            resource_id=id,
+            detail=f"Deleted framework '{fw_name}'.",
+            request=request,
+        )
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Cannot delete framework because it is referenced by audit jobs or schedules.")
     return {"status": "success", "message": f"Framework #{id} deleted successfully."}

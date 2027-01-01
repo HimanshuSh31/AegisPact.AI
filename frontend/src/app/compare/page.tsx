@@ -226,7 +226,13 @@ export default function CompareAuditsPage() {
                     <p className="text-xs text-slate-400 mt-0.5">{comparison.job_a.framework_name}</p>
                   </div>
                   <div className="text-right">
-                    <p className="text-2xl font-black text-rose-400">{(comparison.job_a.score ?? 0).toFixed(1)}%</p>
+                    <p className={`text-2xl font-black ${
+                      (comparison.job_a.score ?? 0) > (comparison.job_b.score ?? 0)
+                        ? "text-emerald-400"
+                        : (comparison.job_a.score ?? 0) < (comparison.job_b.score ?? 0)
+                          ? "text-rose-400"
+                          : "text-slate-200"
+                    }`}>{(comparison.job_a.score ?? 0).toFixed(1)}%</p>
                     <p className="text-[9px] text-slate-500 uppercase font-semibold">Compliance Score</p>
                   </div>
                 </div>
@@ -241,7 +247,13 @@ export default function CompareAuditsPage() {
                     <p className="text-xs text-slate-400 mt-0.5">{comparison.job_b.framework_name}</p>
                   </div>
                   <div className="text-right">
-                    <p className="text-2xl font-black text-emerald-400">{(comparison.job_b.score ?? 0).toFixed(1)}%</p>
+                    <p className={`text-2xl font-black ${
+                      (comparison.job_b.score ?? 0) > (comparison.job_a.score ?? 0)
+                        ? "text-emerald-400"
+                        : (comparison.job_b.score ?? 0) < (comparison.job_a.score ?? 0)
+                          ? "text-rose-400"
+                          : "text-slate-200"
+                    }`}>{(comparison.job_b.score ?? 0).toFixed(1)}%</p>
                     <p className="text-[9px] text-slate-500 uppercase font-semibold">Compliance Score</p>
                   </div>
                 </div>
@@ -300,6 +312,11 @@ export default function CompareAuditsPage() {
                           <p className="text-xs text-slate-400 leading-relaxed">
                             {rule.explanation_a || "No citation or reasoning reported."}
                           </p>
+                          {rule.remediation_a && (
+                            <p className="text-[11px] text-indigo-300 bg-indigo-950/20 border border-indigo-900/40 rounded px-2.5 py-1.5">
+                              <span className="font-semibold">Remediation:</span> {rule.remediation_a}
+                            </p>
+                          )}
                         </div>
 
                         {/* Job B details */}
@@ -318,6 +335,11 @@ export default function CompareAuditsPage() {
                           <p className="text-xs text-slate-400 leading-relaxed">
                             {rule.explanation_b || "No citation or reasoning reported."}
                           </p>
+                          {rule.remediation_b && (
+                            <p className="text-[11px] text-indigo-300 bg-indigo-950/20 border border-indigo-900/40 rounded px-2.5 py-1.5">
+                              <span className="font-semibold">Remediation:</span> {rule.remediation_b}
+                            </p>
+                          )}
                         </div>
                       </div>
                     </div>

@@ -27,7 +27,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
-      - name: Run unit, security, and integration tests
+      - name: Run unit, security, and integration tests (against Alembic schema)
         working-directory: backend
         env:
           DATABASE_URL: sqlite+aiosqlite:///./test_contract_auditor.db
@@ -37,7 +37,7 @@ jobs:
           rm -f *.db
           alembic upgrade head
           alembic downgrade base
-          rm -f *.db
+          alembic upgrade head
           pytest tests/test_security_and_unit.py --cov=app -v
           pytest tests/test_integration.py --cov=app --cov-append -v
           pytest tests/test_advanced_features.py --cov=app --cov-append -v
@@ -57,6 +57,7 @@ jobs:
       - name: Validate Docker Compose config (dev + prod)
         env:
           POSTGRES_PASSWORD: ci_prod_pg_password_123456
+          REDIS_PASSWORD: ci_prod_redis_password_123456
           JWT_SECRET: ci_prod_jwt_secret_12345678901234567890
           METRICS_TOKEN: ci_prod_metrics_token_123
           CORS_ORIGINS: https://himanshush31.github.io
@@ -148,7 +149,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
-      - name: Run Alembic and security/integration suite against PostgreSQL 15
+      - name: Run Alembic and full test suite against PostgreSQL 15
         working-directory: backend
         env:
           DATABASE_URL: postgresql+asyncpg://postgres:password123@localhost:5432/contract_auditor
@@ -159,3 +160,9 @@ jobs:
           alembic downgrade base
           alembic upgrade head
           pytest tests/test_security_and_unit.py -v
+          pytest tests/test_integration.py -v
+          pytest tests/test_advanced_features.py -v
+          pytest tests/test_ocr_chat.py -v
+          pytest tests/test_polish.py -v
+          pytest tests/test_scheduler_exports.py -v
+          pytest tests/test_enterprise_enhancements.py -v

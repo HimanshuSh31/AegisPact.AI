@@ -33,6 +33,8 @@ export default function SchedulerPage() {
 
   const [deleteTarget, setDeleteTarget] = useState<AuditSchedule | null>(null);
   const [deleting, setDeleting] = useState<boolean>(false);
+  const [editingCronId, setEditingCronId] = useState<number | null>(null);
+  const [editingCronValue, setEditingCronValue] = useState<string>("");
 
   useEffect(() => {
     if (!authLoading && !isAuthenticated) router.push("/login");
@@ -314,6 +316,51 @@ export default function SchedulerPage() {
                               <option value="daily">Daily</option>
                               <option value="weekly">Weekly</option>
                             </select>
+                            {editingCronId === s.id ? (
+                              <div className="inline-flex items-center gap-1">
+                                <label htmlFor={`sched-custom-edit-${s.id}`} className="sr-only">
+                                  Custom cron expression for schedule #{s.id}
+                                </label>
+                                <input
+                                  id={`sched-custom-edit-${s.id}`}
+                                  type="text"
+                                  value={editingCronValue}
+                                  onChange={(e) => setEditingCronValue(e.target.value)}
+                                  placeholder="0 9 * * 1"
+                                  className="w-28 rounded border border-indigo-700 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-200 focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const trimmed = editingCronValue.trim();
+                                    if (!trimmed) return;
+                                    await handleUpdateSchedule(s.id, { cron_expression: trimmed });
+                                    setEditingCronId(null);
+                                  }}
+                                  className="rounded border border-indigo-700 bg-indigo-950/60 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300 hover:bg-indigo-900/60"
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingCronId(null)}
+                                  className="rounded border border-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-white"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCronId(s.id);
+                                  setEditingCronValue(s.cron_expression);
+                                }}
+                                className="rounded border border-slate-800 px-2 py-1 text-[10px] font-semibold text-slate-400 hover:text-indigo-300 hover:border-indigo-700/60 transition-colors"
+                              >
+                                Custom
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleUpdateSchedule(s.id, { is_active: !isActive })}

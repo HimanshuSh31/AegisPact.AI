@@ -1,21 +1,25 @@
 import ipaddress
+import re
 import uuid
 from typing import Iterable, List
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
 
 class RequestIDMiddleware(BaseHTTPMiddleware):
     """
     Injects a unique X-Request-ID header on every request and response.
-    If the client supplies an X-Request-ID header it is preserved;
+    If the client supplies a valid X-Request-ID header it is preserved;
     otherwise a new UUID4 is generated.
     Downstream handlers can read: request.state.request_id
     """
 
     async def dispatch(self, request: Request, call_next) -> Response:
-        request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+        supplied = request.headers.get("X-Request-ID", "")
+        request_id = supplied if _SAFE_REQUEST_ID_RE.fullmatch(supplied) else str(uuid.uuid4())
         request.state.request_id = request_id
 
         response: Response = await call_next(request)

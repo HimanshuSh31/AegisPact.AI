@@ -47,11 +47,14 @@ export function ProgressStream({ jobId, onComplete, onError }: ProgressStreamPro
     );
   }
 
-  const latest = steps[steps.length - 1];
+  const terminalEvent =
+    steps.find((s) => s.status === "FAILED" || s.status === "TIMEOUT") ??
+    steps.find((s) => s.done) ??
+    steps[steps.length - 1];
   const maxStep = Math.max(...steps.map((s) => s.step));
-  const total = Math.max(latest.total || 1, maxStep);
-  const isFailure = latest.status === "FAILED" || latest.status === "TIMEOUT";
-  const pct = done ? 100 : Math.min(99, Math.round((maxStep / total) * 100));
+  const total = Math.max(terminalEvent.total || 1, maxStep);
+  const isFailure = terminalEvent.status === "FAILED" || terminalEvent.status === "TIMEOUT";
+  const pct = done || isFailure ? 100 : Math.min(99, Math.round((maxStep / total) * 100));
 
   return (
     <div className="space-y-2.5">
@@ -61,7 +64,7 @@ export function ProgressStream({ jobId, onComplete, onError }: ProgressStreamPro
             Step {Math.min(maxStep, total)} of {total}
           </span>
           <span className={`font-semibold ${isFailure ? "text-rose-400" : "text-indigo-300"}`}>
-            {latest.status || (done ? "COMPLETED" : "PROCESSING")} ({pct}%)
+            {terminalEvent.status || (done ? "COMPLETED" : "PROCESSING")} ({pct}%)
           </span>
         </div>
         <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">

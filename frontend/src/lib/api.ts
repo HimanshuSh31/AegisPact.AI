@@ -65,6 +65,7 @@ export interface OrganizationSettings {
   id: number;
   name: string;
   slack_webhook_url?: string | null;
+  slack_webhook_configured?: boolean;
   notification_email?: string | null;
   notify_on_complete: boolean;
 }
@@ -310,10 +311,12 @@ export async function tryRefreshAccessToken(): Promise<string | null> {
           TokenStore.set(data.access_token);
           return data.access_token as string;
         }
-        TokenStore.clear();
+        if (refreshRes.status === 401 || refreshRes.status === 403) {
+          TokenStore.clear();
+        }
         return null;
       } catch {
-        TokenStore.clear();
+        // Preserve session hint on transient network errors so subsequent retries can succeed.
         return null;
       } finally {
         refreshPromise = null;
@@ -618,7 +621,7 @@ export const documentsApi = {
     return apiFetch(`/documents/${id}/pages/${pageNumber}`);
   },
 
-  chat: async (id: number, message: string, history: Array<{ role: string; content: string }>): Promise<{ answer: string; citations: Array<{ text: string; page_number: number; section_heading?: string | null }> }> => {
+  chat: async (id: number, message: string, history: Array<{ role: string; content: string }>): Promise<{ answer: string; mode?: string; fallback?: boolean; citations: Array<{ text: string; page_number: number; section_heading?: string | null }> }> => {
     if (DemoStore.isEnabled()) return DemoStore.chatDocument(id, message);
     return apiFetch(`/documents/${id}/chat`, {
       method: "POST",
@@ -932,6 +935,17 @@ export const auditsApi = {
         activeWs = ws;
         let receivedAnyEvent = false;
         let finished = false;
+        let handledClose = false;
+
+        const handleWsFailure = () => {
+          if (handledClose || controller.signal.aborted || finished) return;
+          handledClose = true;
+          if (!receivedAnyEvent) {
+            void runSseStream();
+          } else {
+            onError?.();
+          }
+        };
 
         ws.onmessage = (evt) => {
           if (controller.signal.aborted) return;
@@ -951,22 +965,14 @@ export const auditsApi = {
         };
 
         ws.onerror = () => {
-          if (controller.signal.aborted || finished) return;
-          ws.close();
-          if (!receivedAnyEvent) {
-            void runSseStream();
-          } else {
-            onError?.();
+          handleWsFailure();
+          if (ws.readyState <= WebSocket.OPEN) {
+            ws.close();
           }
         };
 
         ws.onclose = () => {
-          if (controller.signal.aborted || finished) return;
-          if (!receivedAnyEvent) {
-            void runSseStream();
-          } else {
-            onError?.();
-          }
+          handleWsFailure();
         };
       } catch {
         if (!controller.signal.aborted) {

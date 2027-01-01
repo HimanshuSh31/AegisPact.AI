@@ -1,17 +1,15 @@
 import os
 import sys
 
-# Force Celery eager & SQLite file configuration BEFORE imports
 DB_FILE = "./test_polish.db"
-os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{DB_FILE}"
-os.environ["CELERY_ALWAYS_EAGER"] = "True"
-os.environ["JWT_SECRET"] = "ci_test_secret_key_12345"
+os.environ.setdefault("DATABASE_URL", f"sqlite+aiosqlite:///{DB_FILE}")
+os.environ.setdefault("CELERY_ALWAYS_EAGER", "True")
+os.environ.setdefault("JWT_SECRET", "ci_test_secret_key_12345")
 
-# Clean up DB file if exists
-if os.path.exists(DB_FILE):
+if os.environ.get("DATABASE_URL", "").startswith("sqlite") and os.path.exists(DB_FILE):
     try:
         os.remove(DB_FILE)
-    except:
+    except Exception:
         pass
 
 import asyncio
@@ -77,6 +75,9 @@ async def _run_polish_and_security():
         )
         db.add(fw)
         await db.commit()
+        doc1_id = doc1.id
+        doc2_id = doc2.id
+        fw_id = fw.id
     
     # Run tests using ASGI transport or local httpx client against the app instance
     from app.main import app
@@ -138,13 +139,13 @@ async def _run_polish_and_security():
         batch_res = await client.post(
             "/api/v1/audits/batch",
             headers={"Authorization": f"Bearer {data['access_token']}"},
-            json={"document_ids": [1, 2], "framework_id": 1}
+            json={"document_ids": [doc1_id, doc2_id], "framework_id": fw_id}
         )
         assert batch_res.status_code == 202, f"Batch trigger failed: {batch_res.text}"
         batch_jobs = batch_res.json()
         assert len(batch_jobs) == 2
-        assert batch_jobs[0]["document_id"] == 1
-        assert batch_jobs[1]["document_id"] == 2
+        assert batch_jobs[0]["document_id"] == doc1_id
+        assert batch_jobs[1]["document_id"] == doc2_id
         print("OK: Batch auditing successfully triggered.")
         
         # 5. Test Prometheus /metrics endpoint
@@ -164,7 +165,7 @@ async def main():
         await _run_polish_and_security()
     finally:
         # Clean up database file after run
-        if os.path.exists(DB_FILE):
+        if os.environ.get("DATABASE_URL", "").startswith("sqlite") and os.path.exists(DB_FILE):
             try:
                 os.remove(DB_FILE)
             except Exception:

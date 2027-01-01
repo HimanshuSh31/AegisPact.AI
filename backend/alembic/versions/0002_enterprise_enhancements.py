@@ -19,6 +19,7 @@ def upgrade() -> None:
     bind = op.get_bind()
     inspector = sa.inspect(bind)
     tables = set(inspector.get_table_names())
+    is_pg = bind.dialect.name == "postgresql"
 
     if "organization" in tables:
         org_cols = {c["name"] for c in inspector.get_columns("organization")}
@@ -43,6 +44,7 @@ def upgrade() -> None:
         if "created_by_id" not in sched_cols:
             with op.batch_alter_table("audit_schedule") as batch_op:
                 batch_op.add_column(sa.Column("created_by_id", sa.Integer(), nullable=True))
+                batch_op.create_foreign_key("fk_audit_schedule_created_by_id", "user", ["created_by_id"], ["id"])
 
     if "org_activity_log" not in tables:
         op.create_table(
@@ -59,8 +61,33 @@ def upgrade() -> None:
             sa.Column("created_at", sa.DateTime(), nullable=False),
         )
         op.create_index("ix_org_activity_log_organization_id", "org_activity_log", ["organization_id"])
+        op.create_index("ix_org_activity_log_actor_id", "org_activity_log", ["actor_id"])
         op.create_index("ix_org_activity_log_action", "org_activity_log", ["action"])
         op.create_index("ix_org_activity_log_created_at", "org_activity_log", ["created_at"])
+        op.create_index("ix_org_activity_log_org_created", "org_activity_log", ["organization_id", "created_at"])
+    else:
+        existing_idx = {idx["name"] for idx in inspector.get_indexes("org_activity_log")}
+        if "ix_org_activity_log_actor_id" not in existing_idx:
+            op.create_index("ix_org_activity_log_actor_id", "org_activity_log", ["actor_id"])
+        if "ix_org_activity_log_org_created" not in existing_idx:
+            op.create_index("ix_org_activity_log_org_created", "org_activity_log", ["organization_id", "created_at"])
+
+    if "compliance_framework" in tables:
+        existing_fw_idx = {idx["name"] for idx in inspector.get_indexes("compliance_framework")}
+        if "uq_compliance_framework_global_name" not in existing_fw_idx:
+            if is_pg:
+                op.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_compliance_framework_global_name "
+                    "ON compliance_framework (name) WHERE organization_id IS NULL"
+                )
+            else:
+                op.create_index(
+                    "uq_compliance_framework_global_name",
+                    "compliance_framework",
+                    ["name"],
+                    unique=True,
+                    sqlite_where=sa.text("organization_id IS NULL"),
+                )
 
 
 def downgrade() -> None:
@@ -68,13 +95,21 @@ def downgrade() -> None:
     inspector = sa.inspect(bind)
     tables = set(inspector.get_table_names())
 
+    if "compliance_framework" in tables:
+        existing_fw_idx = {idx["name"] for idx in inspector.get_indexes("compliance_framework")}
+        if "uq_compliance_framework_global_name" in existing_fw_idx:
+            op.drop_index("uq_compliance_framework_global_name", table_name="compliance_framework")
+
     if "org_activity_log" in tables:
         op.drop_table("org_activity_log")
 
     if "audit_schedule" in tables:
         sched_cols = {c["name"] for c in inspector.get_columns("audit_schedule")}
         if "created_by_id" in sched_cols:
+            fks = {fk.get("name") for fk in inspector.get_foreign_keys("audit_schedule")}
             with op.batch_alter_table("audit_schedule") as batch_op:
+                if "fk_audit_schedule_created_by_id" in fks:
+                    batch_op.drop_constraint("fk_audit_schedule_created_by_id", type_="foreignkey")
                 batch_op.drop_column("created_by_id")
 
     if "audit_finding" in tables:

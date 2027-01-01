@@ -1,5 +1,6 @@
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import or_, select
 
@@ -50,29 +51,36 @@ async def create_schedule(
     if (await db.execute(stmt)).scalars().first():
         raise HTTPException(status_code=400, detail="Recurring audit schedule already exists for this contract and framework.")
 
-    sched = AuditSchedule(
-        document_id=payload.document_id,
-        framework_id=payload.framework_id,
-        created_by_id=current_user.id,
-        cron_expression=payload.cron_expression,
-        next_run_at=next_run_at,
-    )
-    db.add(sched)
-    await db.flush()
-    await record_activity(
-        db,
-        organization_id=current_user.organization_id,
-        actor_id=current_user.id,
-        actor_email=current_user.email,
-        action="schedule.created",
-        resource_type="audit_schedule",
-        resource_id=sched.id,
-        detail=f"Scheduled '{doc.name}' with '{fw.name}' ({sched.cron_expression}).",
-        request=request,
-    )
-    await db.commit()
-    await db.refresh(sched)
-    return sched
+    try:
+        sched = AuditSchedule(
+            document_id=payload.document_id,
+            framework_id=payload.framework_id,
+            created_by_id=current_user.id,
+            cron_expression=payload.cron_expression,
+            next_run_at=next_run_at,
+        )
+        db.add(sched)
+        await db.flush()
+        await record_activity(
+            db,
+            organization_id=current_user.organization_id,
+            actor_id=current_user.id,
+            actor_email=current_user.email,
+            action="schedule.created",
+            resource_type="audit_schedule",
+            resource_id=sched.id,
+            detail=f"Scheduled '{doc.name}' with '{fw.name}' ({sched.cron_expression}).",
+            request=request,
+        )
+        await db.commit()
+        await db.refresh(sched)
+        return sched
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=400,
+            detail="Recurring audit schedule already exists for this contract and framework.",
+        )
 
 
 @router.get(
@@ -123,7 +131,10 @@ async def update_schedule(
     if payload.is_active is not None:
         sched.is_active = payload.is_active
         if payload.is_active and payload.cron_expression is None:
-            sched.next_run_at = calculate_next_run(sched.cron_expression)
+            try:
+                sched.next_run_at = calculate_next_run(sched.cron_expression)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
 
     db.add(sched)
     await record_activity(

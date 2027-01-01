@@ -1,17 +1,15 @@
 import os
 import sys
 
-# Force Celery eager & SQLite file configuration BEFORE imports
 DB_FILE = "./test_scheduler_exports.db"
-os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{DB_FILE}"
-os.environ["CELERY_ALWAYS_EAGER"] = "True"
-os.environ["JWT_SECRET"] = "ci_test_secret_key_12345"
+os.environ.setdefault("DATABASE_URL", f"sqlite+aiosqlite:///{DB_FILE}")
+os.environ.setdefault("CELERY_ALWAYS_EAGER", "True")
+os.environ.setdefault("JWT_SECRET", "ci_test_secret_key_12345")
 
-# Clean up DB file if exists
-if os.path.exists(DB_FILE):
+if os.environ.get("DATABASE_URL", "").startswith("sqlite") and os.path.exists(DB_FILE):
     try:
         os.remove(DB_FILE)
-    except:
+    except Exception:
         pass
 
 import asyncio
@@ -200,7 +198,7 @@ def test_scheduler_and_exports_sync():
     try:
         asyncio.run(_run_scheduler_and_exports())
     finally:
-        if os.path.exists(DB_FILE):
+        if os.environ.get("DATABASE_URL", "").startswith("sqlite") and os.path.exists(DB_FILE):
             try:
                 os.remove(DB_FILE)
             except OSError:

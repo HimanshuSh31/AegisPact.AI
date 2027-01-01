@@ -1,6 +1,7 @@
 import asyncio
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -62,33 +63,37 @@ async def create_organization_user(
     resolved_role = UserRole.ADMIN if member_data.is_admin else (member_data.role or UserRole.AUDITOR)
     resolved_is_admin = resolved_role == UserRole.ADMIN
     user_pw_hash = await asyncio.to_thread(get_password_hash, member_data.password)
-    user = User(
-        email=member_data.email,
-        hashed_password=user_pw_hash,
-        full_name=member_data.full_name,
-        organization_id=current_user.organization_id,
-        is_admin=resolved_is_admin,
-        role=resolved_role,
-        is_active=True,
-    )
-    db.add(user)
-    await db.flush()
+    try:
+        user = User(
+            email=member_data.email,
+            hashed_password=user_pw_hash,
+            full_name=member_data.full_name,
+            organization_id=current_user.organization_id,
+            is_admin=resolved_is_admin,
+            role=resolved_role,
+            is_active=True,
+        )
+        db.add(user)
+        await db.flush()
 
-    await record_activity(
-        db,
-        organization_id=current_user.organization_id,
-        actor_id=current_user.id,
-        actor_email=current_user.email,
-        action="team.member_created",
-        resource_type="user",
-        resource_id=user.id,
-        detail=f"Added {user.email} with role {resolved_role.value}.",
-        request=request,
-    )
+        await record_activity(
+            db,
+            organization_id=current_user.organization_id,
+            actor_id=current_user.id,
+            actor_email=current_user.email,
+            action="team.member_created",
+            resource_type="user",
+            resource_id=user.id,
+            detail=f"Added {user.email} with role {resolved_role.value}.",
+            request=request,
+        )
 
-    await db.commit()
-    await db.refresh(user)
-    return user
+        await db.commit()
+        await db.refresh(user)
+        return user
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail="Email already registered")
 
 
 @router.patch(

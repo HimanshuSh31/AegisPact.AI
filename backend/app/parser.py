@@ -250,7 +250,7 @@ class ContractParser:
                             import pytesseract
                             # Render pdfplumber page to image buffer
                             pil_image = page.to_image(resolution=150).original
-                            ocr_text = pytesseract.image_to_string(pil_image)
+                            ocr_text = pytesseract.image_to_string(pil_image, timeout=30)
                             if ocr_text and ocr_text.strip():
                                 full_text = ocr_text
                                 logger.info(f"OCR successfully extracted {len(ocr_text)} chars from page {page_num}")

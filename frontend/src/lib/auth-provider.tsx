@@ -167,10 +167,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const tokenRes = await authApi.login(email, password);
       let profile: User | null = null;
-      try {
-        profile = await authApi.me(tokenRes.access_token);
-      } catch {
-        profile = null;
+      let lastProfileErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          profile = await authApi.me(tokenRes.access_token);
+          break;
+        } catch (err) {
+          lastProfileErr = err;
+        }
+      }
+      if (!profile) {
+        TokenStore.clear();
+        throw lastProfileErr || new Error("Signed in, but failed to load user profile. Please try again.");
       }
       TokenStore.set(tokenRes.access_token);
       setState({

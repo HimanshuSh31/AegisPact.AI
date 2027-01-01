@@ -60,6 +60,16 @@ class Settings(BaseSettings):
         "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
     )
 
+    # Database connection pool sizing (safe across API + Celery worker processes)
+    DB_POOL_SIZE: int = 10
+    DB_MAX_OVERFLOW: int = 5
+
+    # Scheduler toggle (set False on API replicas when running a dedicated celery-beat service)
+    ENABLE_IN_PROCESS_SCHEDULER: bool = True
+
+    # Deprecated ?token= query param auth (always disabled in production)
+    ALLOW_QUERY_TOKEN_AUTH: bool = False
+
     # Cookie & transport settings
     COOKIE_SAMESITE: str = "lax"
     COOKIE_SECURE: bool = False

@@ -13,8 +13,8 @@ if not _is_sqlite:
     _engine_kwargs.update(
         pool_pre_ping=True,
         pool_recycle=1800,
-        pool_size=20,
-        max_overflow=10,
+        pool_size=settings.DB_POOL_SIZE,
+        max_overflow=settings.DB_MAX_OVERFLOW,
     )
 
 engine = create_async_engine(settings.DATABASE_URL, **_engine_kwargs)
@@ -164,6 +164,7 @@ async def init_db() -> None:
                 "CREATE INDEX IF NOT EXISTS ix_audit_job_started_at ON audit_job (started_at)",
                 "CREATE INDEX IF NOT EXISTS ix_audit_schedule_active_next ON audit_schedule (is_active, next_run_at)",
                 "CREATE INDEX IF NOT EXISTS ix_org_activity_log_org_created ON org_activity_log (organization_id, created_at)",
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_compliance_framework_global_name ON compliance_framework (name) WHERE organization_id IS NULL",
             ):
                 sync_conn.execute(text(idx_sql))
 

@@ -35,6 +35,7 @@ function AuthProbe() {
 describe("API Error Normalization, Memory Token Store & Demo Store", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("formats FastAPI 422 validation detail arrays into field-specific messages", () => {
@@ -349,5 +350,78 @@ describe("API Error Normalization, Memory Token Store & Demo Store", () => {
     });
     expect(screen.getByTestId("login-email").textContent).toBe("auditor@acme.test");
     expect(seenAuthHeaders[0]).toBe(`Bearer ${freshJwt}`);
+  });
+
+  it("DemoStore.searchDocument returns empty array for unrelated queries and masks webhook URLs", () => {
+    DemoStore.reset();
+    DemoStore.enable();
+    expect(DemoStore.searchDocument(1, "zzzqqqxxxyyynomatch", 5)).toEqual([]);
+
+    const saved = DemoStore.updateOrgSettings({
+      slack_webhook_url: "https://hooks.slack.com/services/T1/B2/SECRET",
+      notify_on_complete: true,
+    });
+    expect(saved.slack_webhook_configured).toBe(true);
+    expect(saved.slack_webhook_url).not.toContain("SECRET");
+  });
+
+  it("tryRefreshAccessToken preserves session hint on transient network errors", async () => {
+    DemoStore.disable();
+    TokenStore.set(makeJwt({ exp: Math.floor(Date.now() / 1000) - 60 }));
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Network down"));
+
+    const next = await resolveRefreshedToken(TokenStore.get());
+    expect(next).toBeNull();
+    expect(localStorage.getItem(SESSION_HINT_KEY)).toBe("1");
+  });
+
+  it("streamProgress WebSocket onerror + onclose only triggers a single SSE fallback", async () => {
+    DemoStore.disable();
+    TokenStore.set(makeJwt({ exp: Math.floor(Date.now() / 1000) + 3600 }));
+
+    class FakeWs {
+      static OPEN = 1;
+      readyState = 1;
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      constructor(_url: string) {
+        setTimeout(() => {
+          this.onerror?.();
+          this.onclose?.();
+        }, 5);
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+    vi.stubGlobal("WebSocket", FakeWs);
+
+    let sseCalls = 0;
+    const encoder = new TextEncoder();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/auth/stream-ticket")) {
+        return new Response(JSON.stringify({ ticket: "tk-1", expires_in: 30 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      sseCalls += 1;
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"step":1,"total":1,"status":"COMPLETED","message":"Done","done":true}\n\n'));
+          controller.close();
+        },
+      });
+      return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    });
+
+    const onDone = vi.fn();
+    auditsApi.streamProgress(55, () => {}, onDone, vi.fn(), { preferWebSocket: true });
+    await waitFor(() => {
+      expect(onDone).toHaveBeenCalledTimes(1);
+    });
+    expect(sseCalls).toBe(1);
   });
 });

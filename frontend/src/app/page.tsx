@@ -147,8 +147,14 @@ export default function Dashboard() {
     if (!isAuthenticated || !hasPendingDocs) return;
     const timer = setInterval(async () => {
       try {
-        const docs = await documentsApi.listAll();
-        setDocuments(docs);
+        const latest = await documentsApi.list(1, 100);
+        setDocuments((prev) => {
+          const byId = new Map(prev.map((d) => [d.id, d]));
+          for (const d of latest) byId.set(d.id, d);
+          return Array.from(byId.values()).sort(
+            (a, b) => parseUtcDate(b.created_at).getTime() - parseUtcDate(a.created_at).getTime() || b.id - a.id
+          );
+        });
       } catch {
         // retry on next tick
       }
@@ -239,20 +245,40 @@ export default function Dashboard() {
 
   const handleAuditStreamError = useCallback(
     (failedJobId: number) => {
-      setActiveJobIds((prev) => prev.filter((id) => id !== failedJobId));
       auditsApi
         .get(failedJobId)
         .then((updated) => {
           setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
           if (updated.status === "FAILED") {
+            setActiveJobIds((prev) => prev.filter((id) => id !== failedJobId));
             toastError("Audit failed", updated.error_message || `Job #${updated.id} failed during processing.`);
+          } else if (updated.status === "COMPLETED") {
+            setActiveJobIds((prev) => prev.filter((id) => id !== failedJobId));
+            toastSuccess(
+              "Audit complete",
+              updated.score != null ? `Compliance score: ${updated.score.toFixed(1)}%` : "View findings for details."
+            );
+          } else {
+            toastInfo("Stream reconnecting", `Job #${failedJobId} is still ${updated.status}. Polling status...`);
+            setTimeout(() => {
+              auditsApi
+                .get(failedJobId)
+                .then((polled) => {
+                  setJobs((prev) => prev.map((j) => (j.id === polled.id ? polled : j)));
+                  if (polled.status === "COMPLETED" || polled.status === "FAILED") {
+                    setActiveJobIds((prev) => prev.filter((id) => id !== failedJobId));
+                  }
+                })
+                .catch(() => {});
+            }, 3000);
           }
         })
         .catch(() => {
+          setActiveJobIds((prev) => prev.filter((id) => id !== failedJobId));
           toastError("Stream disconnected", `Lost real-time stream for Job #${failedJobId}. Click refresh to check status.`);
         });
     },
-    [toastError]
+    [toastError, toastSuccess, toastInfo]
   );
 
   const handleExportCsv = useCallback(async () => {
@@ -309,9 +335,18 @@ export default function Dashboard() {
     async (jobId: number) => {
       try {
         const retried = await auditsApi.retry(jobId);
-        setJobs((prev) => prev.map((j) => (j.id === retried.id ? retried : j)));
+        setJobs((prev) =>
+          prev.some((j) => j.id === retried.id)
+            ? prev.map((j) => (j.id === retried.id ? retried : j))
+            : [retried, ...prev]
+        );
         setActiveJobIds((prev) => (prev.includes(retried.id) ? prev : [...prev, retried.id]));
-        toastInfo("Audit queued", `Retrying audit job #${jobId}.`);
+        toastInfo(
+          "Audit queued",
+          retried.id !== jobId
+            ? `Re-running audit #${jobId} as new job #${retried.id}.`
+            : `Retrying audit job #${jobId}.`
+        );
       } catch (e: any) {
         toastError("Retry failed", e?.message || "Unable to retry this audit job.");
       }

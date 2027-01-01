@@ -59,7 +59,9 @@ class ComplianceAuditOutput(BaseModel):
         s = str(v or "").strip().upper()
         if s == "NEEDS_REVIEW":
             return "WARNING"
-        return s if s in _VALID_STATUSES else "WARNING"
+        if s not in _VALID_STATUSES:
+            raise ValueError(f"Invalid compliance status '{s}'. Must be one of {sorted(_VALID_STATUSES)}.")
+        return s
 
     @field_validator("severity", mode="before")
     @classmethod
@@ -290,7 +292,8 @@ class BM25Retriever:
                 denominator = tf + self.k1 * (1 - self.b + self.b * doc_len / self.avg_doc_len)
                 score += self.idf[token] * (numerator / denominator)
 
-            scores.append((score, self.chunks[idx]))
+            if score > 0.0:
+                scores.append((score, self.chunks[idx]))
 
         scores.sort(key=lambda x: x[0], reverse=True)
         return scores[:top_k]
@@ -317,6 +320,78 @@ class DenseRetriever:
     @classmethod
     def evict_document(cls, document_id: int) -> None:
         cls._shared_mock_db.pop(str(document_id), None)
+
+    def has_cached_document(self, document_id: int) -> bool:
+        return str(document_id) in self._mock_db
+
+    async def clone_document_index(self, source_document_id: int, target_document_id: int) -> bool:
+        """Clone an existing document's cached/Qdrant vectors without calling the embedding API."""
+        copied = False
+        src_cached = self._mock_db.get(str(source_document_id))
+        if src_cached is not None:
+            cloned_items = [dict(item) for item in src_cached]
+            self._cache_put(target_document_id, cloned_items)
+            copied = True
+
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                src_col = f"doc_{source_document_id}"
+                dst_col = f"doc_{target_document_id}"
+                src_meta = await client.get(f"{self.qdrant_url}/collections/{src_col}")
+                if src_meta.status_code != 200:
+                    return copied
+                vector_size = (
+                    src_meta.json()
+                    .get("result", {})
+                    .get("config", {})
+                    .get("params", {})
+                    .get("vectors", {})
+                    .get("size")
+                )
+                if not vector_size:
+                    return copied
+
+                await client.delete(f"{self.qdrant_url}/collections/{dst_col}")
+                create_res = await client.put(
+                    f"{self.qdrant_url}/collections/{dst_col}",
+                    json={"vectors": {"size": int(vector_size), "distance": "Cosine"}},
+                )
+                create_res.raise_for_status()
+
+                offset = None
+                while True:
+                    scroll_payload: Dict[str, Any] = {"limit": 100, "with_payload": True, "with_vector": True}
+                    if offset is not None:
+                        scroll_payload["offset"] = offset
+                    scroll_res = await client.post(
+                        f"{self.qdrant_url}/collections/{src_col}/points/scroll",
+                        json=scroll_payload,
+                    )
+                    if scroll_res.status_code != 200:
+                        break
+                    result = scroll_res.json().get("result") or {}
+                    points = result.get("points") or []
+                    if points:
+                        upsert_res = await client.put(
+                            f"{self.qdrant_url}/collections/{dst_col}/points",
+                            json={
+                                "points": [
+                                    {"id": p["id"], "vector": p["vector"], "payload": p.get("payload", {})}
+                                    for p in points
+                                ]
+                            },
+                        )
+                        upsert_res.raise_for_status()
+                        copied = True
+                    offset = result.get("next_page_offset")
+                    if offset is None or not points:
+                        break
+        except Exception as exc:
+            logger.warning(
+                f"Failed to clone Qdrant index doc_{source_document_id} -> doc_{target_document_id}: "
+                f"{sanitize_error_message(str(exc))}"
+            )
+        return copied
 
     def _cache_put(self, document_id: int, items: List[Dict[str, Any]]) -> None:
         key = str(document_id)
@@ -425,6 +500,21 @@ class DenseRetriever:
 
             indexed_chunks = await asyncio.gather(*(_embed_one(c) for c in chunks))
 
+        # Guarantee uniform vector dimensions across a document index (never mix real and mock vectors)
+        dims = {len(item["vector"]) for item in indexed_chunks}
+        if len(dims) > 1:
+            logger.warning(
+                f"Detected mixed embedding dimensions {sorted(dims)} for document {document_id}; "
+                "re-embedding batch uniformly with deterministic fallback vectors."
+            )
+            indexed_chunks = [
+                {
+                    **item,
+                    "vector": self._mock_embedding(item["text"]),
+                }
+                for item in indexed_chunks
+            ]
+
         self._cache_put(document_id, list(indexed_chunks))
 
         try:
@@ -432,25 +522,13 @@ class DenseRetriever:
                 collection_name = f"doc_{document_id}"
                 vector_size = len(indexed_chunks[0]["vector"])
                 existing_res = await client.get(f"{self.qdrant_url}/collections/{collection_name}")
-                recreate_collection = existing_res.status_code == 404
                 if existing_res.status_code == 200:
-                    existing_size = (
-                        existing_res.json()
-                        .get("result", {})
-                        .get("config", {})
-                        .get("params", {})
-                        .get("vectors", {})
-                        .get("size")
-                    )
-                    if existing_size is not None and int(existing_size) != vector_size:
-                        await client.delete(f"{self.qdrant_url}/collections/{collection_name}")
-                        recreate_collection = True
-                if recreate_collection:
-                    create_res = await client.put(
-                        f"{self.qdrant_url}/collections/{collection_name}",
-                        json={"vectors": {"size": vector_size, "distance": "Cosine"}},
-                    )
-                    create_res.raise_for_status()
+                    await client.delete(f"{self.qdrant_url}/collections/{collection_name}")
+                create_res = await client.put(
+                    f"{self.qdrant_url}/collections/{collection_name}",
+                    json={"vectors": {"size": vector_size, "distance": "Cosine"}},
+                )
+                create_res.raise_for_status()
 
                 batch_size = 100
                 for start in range(0, len(indexed_chunks), batch_size):
@@ -544,14 +622,15 @@ class DenseRetriever:
         scores = []
         for chunk in doc_chunks:
             sim = cosine_similarity(query_vector, chunk["vector"])
-            scores.append((
-                sim,
-                {
-                    "text": chunk["text"],
-                    "page_number": chunk["page_number"],
-                    "section_heading": chunk.get("section_heading"),
-                },
-            ))
+            if sim > 0.0:
+                scores.append((
+                    sim,
+                    {
+                        "text": chunk["text"],
+                        "page_number": chunk["page_number"],
+                        "section_heading": chunk.get("section_heading"),
+                    },
+                ))
 
         scores.sort(key=lambda x: x[0], reverse=True)
         return scores[:top_k]
@@ -636,12 +715,30 @@ class LLMAuditor:
 
     @staticmethod
     def _extract_json(raw_content: str) -> Dict[str, Any]:
-        cleaned = raw_content.strip()
-        if "```json" in cleaned:
-            cleaned = cleaned.split("```json")[1].split("```")[0].strip()
-        elif "```" in cleaned:
-            cleaned = cleaned.split("```")[1].split("```")[0].strip()
-        return json.loads(cleaned)
+        cleaned = (raw_content or "").strip()
+        try:
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+
+        fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, flags=re.IGNORECASE | re.DOTALL)
+        if fence_match:
+            parsed = json.loads(fence_match.group(1))
+            if isinstance(parsed, dict):
+                return parsed
+
+        decoder = json.JSONDecoder()
+        for idx, ch in enumerate(cleaned):
+            if ch == "{":
+                try:
+                    parsed, _ = decoder.raw_decode(cleaned[idx:])
+                    if isinstance(parsed, dict):
+                        return parsed
+                except json.JSONDecodeError:
+                    continue
+        raise json.JSONDecodeError("No valid JSON object found in LLM response.", cleaned, 0)
 
     async def generate_chat(
         self,
@@ -725,62 +822,14 @@ class LLMAuditor:
 
     async def _invoke_provider(self, prompt: str) -> tuple[str, int]:
         system_msg = "You are a precise corporate audit AI. You only communicate using strict JSON."
-        async with httpx.AsyncClient(timeout=settings.OLLAMA_TIMEOUT) as client:
-            if self.provider == "openai":
-                if not settings.OPENAI_API_KEY:
-                    raise LLMInferenceError("OPENAI_API_KEY is required when LLM_PROVIDER=openai.")
-                response = await client.post(
-                    f"{settings.OPENAI_BASE_URL.rstrip('/')}/chat/completions",
-                    headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
-                    json={
-                        "model": self.model_name,
-                        "messages": [
-                            {"role": "system", "content": system_msg},
-                            {"role": "user", "content": prompt},
-                        ],
-                        "temperature": 0.0,
-                        "response_format": {"type": "json_object"},
-                    },
-                )
-                response.raise_for_status()
-                body = response.json()
-                content = body["choices"][0]["message"]["content"]
-                tokens = int((body.get("usage") or {}).get("total_tokens", 0))
-                return content, tokens
-
-            if self.provider == "gemini":
-                if not settings.GEMINI_API_KEY:
-                    raise LLMInferenceError("GEMINI_API_KEY is required when LLM_PROVIDER=gemini.")
-                response = await client.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent",
-                    headers={"x-goog-api-key": settings.GEMINI_API_KEY},
-                    json={
-                        "systemInstruction": {"parts": [{"text": system_msg}]},
-                        "contents": [{"parts": [{"text": prompt}]}],
-                        "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
-                    },
-                )
-                response.raise_for_status()
-                body = response.json()
-                content = body["candidates"][0]["content"]["parts"][0]["text"]
-                tokens = int((body.get("usageMetadata") or {}).get("totalTokenCount", 0))
-                return content, tokens
-
-            response = await client.post(
-                f"{self.ollama_base_url}/api/generate",
-                json={
-                    "model": self.model_name,
-                    "prompt": prompt,
-                    "system": system_msg,
-                    "format": "json",
-                    "stream": False,
-                    "options": {"temperature": 0.0},
-                },
-            )
-            response.raise_for_status()
-            body = response.json()
-            tokens = int(body.get("eval_count", 0)) + int(body.get("prompt_eval_count", 0))
-            return body.get("response", ""), tokens
+        return await self.generate_chat(
+            [
+                {"role": "system", "content": system_msg},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.0,
+            json_mode=True,
+        )
 
     async def audit_rule(
         self,

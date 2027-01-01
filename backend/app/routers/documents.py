@@ -1,12 +1,15 @@
 import asyncio
+from collections import OrderedDict
 import hashlib
+import json
 import os
 import re
 import uuid
 from typing import List, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Path, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -16,7 +19,7 @@ from app.config import settings
 from app.database import async_session_maker, get_db
 from app.deps import limiter
 from app.logger import get_logger
-from app.models import AuditJob, AuditSchedule, Document, DocumentRead, JobStatus, User
+from app.models import AuditJob, AuditSchedule, Document, DocumentDetailRead, DocumentRead, JobStatus, User
 from app.rag_engine import (
     BM25Retriever,
     DenseRetriever,
@@ -26,10 +29,23 @@ from app.rag_engine import (
     sanitize_contract_context,
     sanitize_error_message,
 )
-from app.worker import async_process_document, celery_app, process_document_task
+from app.worker import async_process_document, is_celery_eager, process_document_task
 
 log = get_logger(__name__)
 router = APIRouter(prefix="/documents", tags=["Documents"])
+
+_FILE_REF_LOCKS: dict[int, asyncio.Lock] = {}
+_INDEX_CACHE_MAX_DOCS = 32
+_DOC_INDEX_CACHE: "OrderedDict[tuple[int, str], tuple[list[dict], BM25Retriever]]" = OrderedDict()
+
+
+def _get_file_ref_lock() -> asyncio.Lock:
+    loop_id = id(asyncio.get_running_loop())
+    lock = _FILE_REF_LOCKS.get(loop_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _FILE_REF_LOCKS[loop_id] = lock
+    return lock
 
 
 def _validate_upload_content(file_extension: str, head_bytes: bytes) -> None:
@@ -44,9 +60,30 @@ def _validate_upload_content(file_extension: str, head_bytes: bytes) -> None:
             raise HTTPException(status_code=400, detail="Invalid binary content in TXT file.")
 
 
-def _write_bytes_to_file(file_path: str, data: bytes) -> None:
-    with open(file_path, "ab") as buffer:
-        buffer.write(data)
+def _get_or_build_sparse_index(doc_id: int, parsing_result: dict) -> tuple[list[dict], BM25Retriever]:
+    """Bounded LRU cache for document chunks + BM25 index to avoid rebuilding on every search/chat call."""
+    digest = hashlib.sha256(
+        json.dumps(parsing_result, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:16]
+    key = (doc_id, digest)
+    cached = _DOC_INDEX_CACHE.get(key)
+    if cached is not None:
+        _DOC_INDEX_CACHE.move_to_end(key)
+        return cached
+
+    chunker = SemanticChunker(target_chunk_size=400, overlap=50)
+    chunks = chunker.chunk_document(parsing_result)
+    sparse = BM25Retriever(chunks)
+    _DOC_INDEX_CACHE[key] = (chunks, sparse)
+    while len(_DOC_INDEX_CACHE) > _INDEX_CACHE_MAX_DOCS:
+        _DOC_INDEX_CACHE.popitem(last=False)
+    return chunks, sparse
+
+
+def _evict_sparse_index(doc_id: int) -> None:
+    stale_keys = [k for k in _DOC_INDEX_CACHE if k[0] == doc_id]
+    for k in stale_keys:
+        _DOC_INDEX_CACHE.pop(k, None)
 
 
 async def _ensure_document_indexed(
@@ -54,11 +91,19 @@ async def _ensure_document_indexed(
     doc_id: int,
     chunks: list,
 ) -> None:
-    if str(doc_id) in dense_retriever._mock_db:
+    if dense_retriever.has_cached_document(doc_id):
         return
     if await dense_retriever.is_indexed_in_qdrant(doc_id):
         return
     await dense_retriever.index_chunks(doc_id, chunks)
+
+
+def _safe_remove_file(path: str) -> None:
+    try:
+        if path and os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
 
 
 @router.post(
@@ -96,7 +141,10 @@ async def upload_document(
     total_size = 0
     first_chunk = True
     hasher = hashlib.sha256()
+    file_committed = False
+    file_handle = None
     try:
+        file_handle = await asyncio.to_thread(open, file_path, "wb")
         while True:
             chunk = await file.read(1024 * 1024)
             if not chunk:
@@ -111,47 +159,86 @@ async def upload_document(
                     detail=f"File size exceeds the {settings.MAX_UPLOAD_MB} MB limit.",
                 )
             hasher.update(chunk)
-            await asyncio.to_thread(_write_bytes_to_file, file_path, chunk)
+            await asyncio.to_thread(file_handle.write, chunk)
         if first_chunk or total_size == 0:
             raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-    except HTTPException:
-        if os.path.exists(file_path):
-            os.remove(file_path)
-        raise
+        await asyncio.to_thread(file_handle.close)
+        file_handle = None
 
-    content_hash = hasher.hexdigest()
+        content_hash = hasher.hexdigest()
 
-    existing_stmt = (
-        select(Document)
-        .where(
-            Document.organization_id == current_user.organization_id,
-            Document.content_hash == content_hash,
-            Document.file_type == file_extension,
-            Document.status == JobStatus.COMPLETED,
+        existing_stmt = (
+            select(Document)
+            .where(
+                Document.organization_id == current_user.organization_id,
+                Document.content_hash == content_hash,
+                Document.file_type == file_extension,
+                Document.status == JobStatus.COMPLETED,
+            )
+            .order_by(Document.id.desc())
         )
-        .order_by(Document.id.desc())
-    )
-    existing_doc = (await db.execute(existing_stmt)).scalars().first()
+        existing_doc = (await db.execute(existing_stmt)).scalars().first()
 
-    if existing_doc and existing_doc.parsing_result:
-        stored_path = file_path
-        if existing_doc.file_path and os.path.exists(existing_doc.file_path):
-            try:
-                os.remove(file_path)
-            except OSError:
-                pass
-            stored_path = existing_doc.file_path
+        if existing_doc and existing_doc.parsing_result:
+            async with _get_file_ref_lock():
+                stored_path = file_path
+                reused_existing_path = False
+                if existing_doc.file_path and os.path.exists(existing_doc.file_path):
+                    stored_path = existing_doc.file_path
+                    reused_existing_path = True
+
+                document = Document(
+                    name=raw_name,
+                    file_path=stored_path,
+                    file_type=file_extension,
+                    size_bytes=total_size,
+                    content_hash=content_hash,
+                    organization_id=current_user.organization_id,
+                    uploader_id=current_user.id,
+                    status=JobStatus.COMPLETED,
+                    parsing_result=existing_doc.parsing_result,
+                )
+                db.add(document)
+                await db.flush()
+                await record_activity(
+                    db,
+                    organization_id=current_user.organization_id,
+                    actor_id=current_user.id,
+                    actor_email=current_user.email,
+                    action="document.uploaded",
+                    resource_type="document",
+                    resource_id=document.id,
+                    detail=f"Uploaded '{raw_name}' (deduplicated via SHA-256).",
+                    request=request,
+                )
+                await db.commit()
+                await db.refresh(document)
+                file_committed = True
+                if reused_existing_path:
+                    _safe_remove_file(file_path)
+
+            source_doc_id = existing_doc.id
+            manifest_copy = existing_doc.parsing_result
+
+            async def _clone_deduped_index(src_id: int, dst_id: int, manifest: dict) -> None:
+                retriever = DenseRetriever(qdrant_url=settings.QDRANT_URL, ollama_base_url=settings.OLLAMA_BASE_URL)
+                cloned = await retriever.clone_document_index(src_id, dst_id)
+                if not cloned:
+                    chunks, _ = await asyncio.to_thread(_get_or_build_sparse_index, dst_id, manifest)
+                    await retriever.index_chunks(dst_id, chunks)
+
+            background_tasks.add_task(_clone_deduped_index, source_doc_id, document.id, manifest_copy)
+            return document
 
         document = Document(
             name=raw_name,
-            file_path=stored_path,
+            file_path=file_path,
             file_type=file_extension,
             size_bytes=total_size,
             content_hash=content_hash,
             organization_id=current_user.organization_id,
             uploader_id=current_user.id,
-            status=JobStatus.COMPLETED,
-            parsing_result=existing_doc.parsing_result,
+            status=JobStatus.PENDING,
         )
         db.add(document)
         await db.flush()
@@ -163,51 +250,33 @@ async def upload_document(
             action="document.uploaded",
             resource_type="document",
             resource_id=document.id,
-            detail=f"Uploaded '{raw_name}' (deduplicated via SHA-256).",
+            detail=f"Uploaded '{raw_name}' ({total_size} bytes).",
             request=request,
         )
         await db.commit()
         await db.refresh(document)
+        file_committed = True
 
-        async def _index_deduped_doc(doc_id: int, manifest: dict) -> None:
-            chunker = SemanticChunker(target_chunk_size=400, overlap=50)
-            chunks = await asyncio.to_thread(chunker.chunk_document, manifest)
-            retriever = DenseRetriever(qdrant_url=settings.QDRANT_URL, ollama_base_url=settings.OLLAMA_BASE_URL)
-            await retriever.index_chunks(doc_id, chunks)
-
-        background_tasks.add_task(_index_deduped_doc, document.id, existing_doc.parsing_result)
+        if is_celery_eager():
+            background_tasks.add_task(async_process_document, document.id)
+        else:
+            try:
+                process_document_task.delay(document.id)
+            except Exception as enqueue_err:
+                log.warning("celery_doc_enqueue_fallback", doc_id=document.id, error=str(enqueue_err))
+                background_tasks.add_task(async_process_document, document.id)
         return document
-
-    document = Document(
-        name=raw_name,
-        file_path=file_path,
-        file_type=file_extension,
-        size_bytes=total_size,
-        content_hash=content_hash,
-        organization_id=current_user.organization_id,
-        uploader_id=current_user.id,
-        status=JobStatus.PENDING,
-    )
-    db.add(document)
-    await db.flush()
-    await record_activity(
-        db,
-        organization_id=current_user.organization_id,
-        actor_id=current_user.id,
-        actor_email=current_user.email,
-        action="document.uploaded",
-        resource_type="document",
-        resource_id=document.id,
-        detail=f"Uploaded '{raw_name}' ({total_size} bytes).",
-        request=request,
-    )
-    await db.commit()
-    await db.refresh(document)
-    if celery_app.conf.task_always_eager:
-        background_tasks.add_task(async_process_document, document.id)
-    else:
-        process_document_task.delay(document.id)
-    return document
+    except Exception:
+        await db.rollback()
+        raise
+    finally:
+        if file_handle is not None:
+            try:
+                await asyncio.to_thread(file_handle.close)
+            except Exception:
+                pass
+        if not file_committed:
+            _safe_remove_file(file_path)
 
 
 @router.get(
@@ -240,6 +309,7 @@ async def list_documents(
 
 @router.get(
     "/{id}",
+    response_model=DocumentDetailRead,
     summary="Get a single document by ID",
 )
 @limiter.limit("60/minute")
@@ -277,36 +347,46 @@ async def delete_document(
     if (await db.execute(select(AuditSchedule).where(AuditSchedule.document_id == id))).scalars().first():
         raise HTTPException(status_code=400, detail="Cannot delete document referenced by audit schedules.")
 
-    # Only delete the physical file on disk if no other Document record references it (dedup safety)
-    if document.file_path and os.path.exists(document.file_path):
-        shared_ref = (
-            await db.execute(
-                select(Document).where(Document.file_path == document.file_path, Document.id != id)
-            )
-        ).scalars().first()
-        if not shared_ref:
-            try:
-                os.remove(document.file_path)
-            except OSError as exc:
-                log.warning("document_file_delete_failed", doc_id=id, error=str(exc))
+    file_path = document.file_path
+    doc_name = document.name
+    try:
+        await db.delete(document)
+        await record_activity(
+            db,
+            organization_id=current_user.organization_id,
+            actor_id=current_user.id,
+            actor_email=current_user.email,
+            action="document.deleted",
+            resource_type="document",
+            resource_id=id,
+            detail=f"Deleted contract '{doc_name}'.",
+            request=request,
+        )
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete document because it is referenced by another record.",
+        )
 
+    # Check shared references strictly after delete commit under async lock (dedup race safety).
+    if file_path:
+        async with _get_file_ref_lock():
+            shared_ref = (
+                await db.execute(
+                    select(Document.id).where(Document.file_path == file_path)
+                )
+            ).scalars().first()
+            if not shared_ref and os.path.exists(file_path):
+                try:
+                    os.remove(file_path)
+                except OSError as exc:
+                    log.warning("document_file_delete_failed", doc_id=id, error=str(exc))
+
+    _evict_sparse_index(id)
     dense_retriever = DenseRetriever(qdrant_url=settings.QDRANT_URL, ollama_base_url=settings.OLLAMA_BASE_URL)
     await dense_retriever.delete_document_index(id)
-
-    doc_name = document.name
-    await db.delete(document)
-    await record_activity(
-        db,
-        organization_id=current_user.organization_id,
-        actor_id=current_user.id,
-        actor_email=current_user.email,
-        action="document.deleted",
-        resource_type="document",
-        resource_id=id,
-        detail=f"Deleted contract '{doc_name}'.",
-        request=request,
-    )
-    await db.commit()
     return {"status": "success", "message": f"Document #{id} deleted successfully."}
 
 
@@ -314,9 +394,12 @@ async def delete_document(
     "/{id}/pages/{page_number}",
     summary="Retrieve parsed page layout blocks and bounding boxes for clause inspection",
 )
+@limiter.limit("60/minute")
 async def get_document_page_layout(
+    request: Request,
+    response: Response,
     id: int,
-    page_number: int,
+    page_number: int = Path(..., ge=1),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -341,9 +424,12 @@ async def get_document_page_layout(
     "/{id}/search",
     summary="Hybrid BM25 + Dense semantic search explorer",
 )
+@limiter.limit("30/minute")
 async def search_document_chunks(
+    request: Request,
+    response: Response,
     id: int,
-    query: str,
+    query: str = Query(..., min_length=1, max_length=500),
     top_k: int = Query(default=5, ge=1, le=20),
     current_user: User = Depends(get_current_user),
 ):
@@ -356,26 +442,32 @@ async def search_document_chunks(
         doc_id = doc.id
         parsing_result = doc.parsing_result
 
-    chunker = SemanticChunker(target_chunk_size=400, overlap=50)
-    chunks = await asyncio.to_thread(chunker.chunk_document, parsing_result)
+    cleaned_query = query.strip()
+    if not cleaned_query:
+        raise HTTPException(status_code=400, detail="Search query cannot be empty.")
+
+    chunks, sparse_retriever = await asyncio.to_thread(_get_or_build_sparse_index, doc_id, parsing_result)
 
     dense_retriever = DenseRetriever(qdrant_url=settings.QDRANT_URL, ollama_base_url=settings.OLLAMA_BASE_URL)
     await _ensure_document_indexed(dense_retriever, doc_id, chunks)
 
     hybrid_engine = HybridSearchEngine(dense_retriever)
-    sparse_retriever = BM25Retriever(chunks)
     hybrid_results = await hybrid_engine.retrieve(
         document_id=doc_id,
         all_chunks=chunks,
-        query=query,
+        query=cleaned_query,
         top_k=top_k,
         sparse_retriever=sparse_retriever,
     )
 
+    if not hybrid_results:
+        return []
+
     max_score = max((r["rrf_score"] for r in hybrid_results), default=0.0)
     formatted = []
     for item in hybrid_results:
-        # Normalize RRF score cleanly into (0, 1] display similarity
+        if item["rrf_score"] <= 0.0:
+            continue
         norm_score = min(0.99, item["rrf_score"] / max_score) if max_score > 0 else 0.0
         formatted.append({
             "score": round(norm_score, 4),
@@ -401,7 +493,10 @@ class ChatPayload(BaseModel):
     "/{id}/chat",
     summary="Conversational Hybrid RAG Chat about contract text",
 )
+@limiter.limit("20/minute")
 async def chat_document(
+    request: Request,
+    response: Response,
     id: int,
     payload: ChatPayload,
     current_user: User = Depends(get_current_user),
@@ -415,14 +510,12 @@ async def chat_document(
         doc_id = doc.id
         parsing_result = doc.parsing_result
 
-    chunker = SemanticChunker(target_chunk_size=400, overlap=50)
-    chunks = await asyncio.to_thread(chunker.chunk_document, parsing_result)
+    chunks, sparse_retriever = await asyncio.to_thread(_get_or_build_sparse_index, doc_id, parsing_result)
 
     dense_retriever = DenseRetriever(qdrant_url=settings.QDRANT_URL, ollama_base_url=settings.OLLAMA_BASE_URL)
     await _ensure_document_indexed(dense_retriever, doc_id, chunks)
 
     hybrid_engine = HybridSearchEngine(dense_retriever)
-    sparse_retriever = BM25Retriever(chunks)
     context_chunks = await hybrid_engine.retrieve(
         document_id=doc_id,
         all_chunks=chunks,
@@ -453,6 +546,8 @@ async def chat_document(
     chat_messages.append({"role": "user", "content": payload.message})
 
     answer = None
+    fallback = False
+    mode = "llm"
     auditor = LLMAuditor(
         ollama_base_url=settings.OLLAMA_BASE_URL,
         model_name=settings.OLLAMA_MODEL,
@@ -469,6 +564,8 @@ async def chat_document(
         )
 
     if not answer:
+        fallback = True
+        mode = "keyword_fallback"
         msg_lower = payload.message.lower()
         matched = False
         for c in context_chunks:
@@ -486,6 +583,8 @@ async def chat_document(
 
     return {
         "answer": answer,
+        "mode": mode,
+        "fallback": fallback,
         "citations": [
             {
                 "text": c["text"],

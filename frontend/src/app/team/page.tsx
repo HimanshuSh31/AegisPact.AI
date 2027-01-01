@@ -48,6 +48,9 @@ export default function TeamPage() {
   const [changingPw, setChangingPw] = useState(false);
 
   const [slackWebhook, setSlackWebhook] = useState("");
+  const [slackConfigured, setSlackConfigured] = useState(false);
+  const [slackMasked, setSlackMasked] = useState<string | null>(null);
+  const [slackDirty, setSlackDirty] = useState(false);
   const [notifEmail, setNotifEmail] = useState("");
   const [notifyOnComplete, setNotifyOnComplete] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -63,25 +66,26 @@ export default function TeamPage() {
     setLoading(true);
     setForbiddenMessage(null);
     try {
-      const activityPromise = organizationApi.listActivity(1, 30).catch(() => [] as OrgActivityEntry[]);
-
       if (user && !isAdmin) {
         setMembers([]);
+        setActivity([]);
         setForbiddenMessage("Administrator privileges are required to view or manage team members.");
-        setActivity(await activityPromise);
         setLoading(false);
         return;
       }
 
       const [list, actList, orgCfg] = await Promise.all([
         usersApi.list(),
-        activityPromise,
+        organizationApi.listActivity(1, 30).catch(() => [] as OrgActivityEntry[]),
         organizationApi.getSettings().catch(() => null),
       ]);
       setMembers(list);
       setActivity(actList);
       if (orgCfg) {
-        setSlackWebhook(orgCfg.slack_webhook_url || "");
+        setSlackWebhook("");
+        setSlackConfigured(Boolean(orgCfg.slack_webhook_configured || orgCfg.slack_webhook_url));
+        setSlackMasked(orgCfg.slack_webhook_url || null);
+        setSlackDirty(false);
         setNotifEmail(orgCfg.notification_email || "");
         setNotifyOnComplete(orgCfg.notify_on_complete);
       }
@@ -146,18 +150,45 @@ export default function TeamPage() {
     e.preventDefault();
     setSavingSettings(true);
     try {
-      const updated = await organizationApi.updateSettings({
-        slack_webhook_url: slackWebhook.trim() || null,
+      const payload: {
+        slack_webhook_url?: string | null;
+        notification_email?: string | null;
+        notify_on_complete?: boolean;
+      } = {
         notification_email: notifEmail.trim() || null,
         notify_on_complete: notifyOnComplete,
-      });
-      setSlackWebhook(updated.slack_webhook_url || "");
+      };
+      if (slackDirty) {
+        payload.slack_webhook_url = slackWebhook.trim() || null;
+      }
+      const updated = await organizationApi.updateSettings(payload);
+      setSlackWebhook("");
+      setSlackConfigured(Boolean(updated.slack_webhook_configured || updated.slack_webhook_url));
+      setSlackMasked(updated.slack_webhook_url || null);
+      setSlackDirty(false);
       setNotifEmail(updated.notification_email || "");
       setNotifyOnComplete(updated.notify_on_complete);
       toastSuccess("Settings Saved", "Organization alert preferences updated.");
       organizationApi.listActivity(1, 30).then(setActivity).catch(() => {});
     } catch (e: any) {
       toastError("Save Failed", e?.message || "Ensure Slack webhook uses HTTPS.");
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleClearWebhook = async () => {
+    setSavingSettings(true);
+    try {
+      const updated = await organizationApi.updateSettings({ slack_webhook_url: null });
+      setSlackWebhook("");
+      setSlackConfigured(Boolean(updated.slack_webhook_configured));
+      setSlackMasked(null);
+      setSlackDirty(false);
+      toastSuccess("Webhook Cleared", "Slack webhook removed.");
+      organizationApi.listActivity(1, 30).then(setActivity).catch(() => {});
+    } catch (e: any) {
+      toastError("Clear Failed", e?.message || "Could not clear Slack webhook.");
     } finally {
       setSavingSettings(false);
     }
@@ -307,13 +338,32 @@ export default function TeamPage() {
               </div>
               <form onSubmit={handleSaveOrgSettings} className="space-y-3">
                 <div className="space-y-1">
-                  <label htmlFor="org-slack-webhook" className="text-xs font-semibold text-slate-400">Slack Webhook URL (HTTPS)</label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="org-slack-webhook" className="text-xs font-semibold text-slate-400">Slack Webhook URL (HTTPS)</label>
+                    {slackConfigured && (
+                      <button
+                        type="button"
+                        disabled={savingSettings}
+                        onClick={handleClearWebhook}
+                        className="text-[10px] font-semibold text-rose-400 hover:text-rose-300 disabled:opacity-50"
+                      >
+                        Clear stored webhook
+                      </button>
+                    )}
+                  </div>
                   <input
                     id="org-slack-webhook"
                     type="url"
                     value={slackWebhook}
-                    onChange={(e) => setSlackWebhook(e.target.value)}
-                    placeholder="https://hooks.slack.com/services/..."
+                    onChange={(e) => {
+                      setSlackWebhook(e.target.value);
+                      setSlackDirty(true);
+                    }}
+                    placeholder={
+                      slackConfigured
+                        ? `Configured (${slackMasked || "masked"}) — paste new URL to rotate`
+                        : "https://hooks.slack.com/services/..."
+                    }
                     className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-3.5 py-2 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
@@ -498,7 +548,8 @@ export default function TeamPage() {
                           <label htmlFor={`member-role-${m.id}`} className="sr-only">Role for {m.full_name}</label>
                           <select
                             id={`member-role-${m.id}`}
-                            disabled={busy}
+                            disabled={busy || m.id === user?.id}
+                            title={m.id === user?.id ? "You cannot modify your own administrator role." : undefined}
                             value={memberRole}
                             onChange={(e) => {
                               const next = e.target.value as "ADMIN" | "AUDITOR" | "VIEWER";
@@ -513,7 +564,8 @@ export default function TeamPage() {
 
                           <button
                             type="button"
-                            disabled={busy}
+                            disabled={busy || m.id === user?.id}
+                            title={m.id === user?.id ? "You cannot deactivate your own account." : undefined}
                             onClick={() => handleToggle(m, { is_active: !active })}
                             className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50 transition-colors ${
                               active
@@ -533,6 +585,7 @@ export default function TeamPage() {
             )}
           </section>
 
+          {isAdmin && (
           <section className="rounded-xl border border-slate-900 bg-slate-900/20 p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-900 pb-4">
               <div>
@@ -567,6 +620,7 @@ export default function TeamPage() {
               </div>
             )}
           </section>
+          )}
         </div>
       </div>
     </div>

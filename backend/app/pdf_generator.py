@@ -206,11 +206,14 @@ def generate_compliance_pdf(
     story.append(Spacer(1, 20))
 
     # 3. Ragas MLOps Quality Card
-    if job.eval_result or (hasattr(job, 'ragas_faithfulness') and job.ragas_faithfulness is not None):
-        story.append(Paragraph("MLOps Ragas Quality scorecards", h1_style))
-        faithfulness = getattr(job, 'ragas_faithfulness', None) or job.eval_result.get("faithfulness", 0.0)
-        relevance = getattr(job, 'ragas_relevance', None) or job.eval_result.get("answer_relevance", 0.0)
-        recall = getattr(job, 'ragas_recall', None) or job.eval_result.get("context_recall", 0.0)
+    if job.eval_result:
+        story.append(Paragraph("MLOps Ragas Quality Scorecards", h1_style))
+        faithfulness = job.eval_result.get("faithfulness")
+        relevance = job.eval_result.get("answer_relevance")
+        recall = job.eval_result.get("context_recall")
+        faithfulness = 0.0 if faithfulness is None else float(faithfulness)
+        relevance = 0.0 if relevance is None else float(relevance)
+        recall = 0.0 if recall is None else float(recall)
         
         ragas_data = [
             [Paragraph("Quality Metric", meta_label_style), Paragraph("Score", meta_label_style), Paragraph("Benchmark Description", meta_label_style)],
@@ -318,7 +321,7 @@ def generate_compliance_pdf(
                 borderPadding=6,
                 spaceBefore=5
             )
-            finding_elements.append(Paragraph(f"⚠️ <b>Human Auditor Override Note:</b> Verdict manually updated to <b>{_safe_text(f.get('overridden_status'))}</b>. Justification: {_safe_text(f.get('overridden_explanation'))}", override_style))
+            finding_elements.append(Paragraph(f"<b>[OVERRIDE] Human Auditor Override Note:</b> Verdict manually updated to <b>{_safe_text(f.get('overridden_status'))}</b>. Justification: {_safe_text(f.get('overridden_explanation'))}", override_style))
 
         finding_elements.append(Spacer(1, 15))
         story.append(KeepTogether(finding_elements))

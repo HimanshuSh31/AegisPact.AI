@@ -176,13 +176,23 @@ class OrgActivityLog(SQLModel, table=True):
 
 # Pydantic schemas for request / response serialization
 def _validate_rules_list(rules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    if len(rules) > 100:
+        raise ValueError("Framework cannot contain more than 100 rules.")
+    seen_ids: set[str] = set()
     for idx, rule in enumerate(rules):
         if not isinstance(rule, dict):
             raise ValueError(f"Rule at index {idx} must be an object.")
+        max_lens = {"rule_id": 100, "title": 300, "description": 2000}
         for required_key in ("rule_id", "title", "description"):
             val = rule.get(required_key)
             if not isinstance(val, str) or not val.strip():
                 raise ValueError(f"Rule at index {idx} must include a non-empty '{required_key}' string.")
+            if len(val.strip()) > max_lens[required_key]:
+                raise ValueError(f"Rule '{required_key}' at index {idx} exceeds {max_lens[required_key]} characters.")
+        rid = rule["rule_id"].strip()
+        if rid in seen_ids:
+            raise ValueError(f"Duplicate rule_id '{rid}' in framework rules.")
+        seen_ids.add(rid)
     return rules
 
 
@@ -273,6 +283,7 @@ class OrganizationSettingsRead(SQLModel):
     id: int
     name: str
     slack_webhook_url: Optional[str] = None
+    slack_webhook_configured: bool = False
     notification_email: Optional[str] = None
     notify_on_complete: bool = True
 
@@ -336,10 +347,22 @@ class DocumentRead(SQLModel):
     status: JobStatus
     created_at: datetime
 
+
+class DocumentDetailRead(DocumentRead):
+    organization_id: int
+    uploader_id: int
+    parsing_result: Optional[Dict[str, Any]] = None
+
+
 class FrameworkCreate(SQLModel):
-    name: str
-    description: str
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(min_length=1, max_length=2000)
     rules: List[Dict[str, Any]]
+
+    @field_validator("name", "description")
+    @classmethod
+    def _validate_non_empty_fw(cls, v: str) -> str:
+        return _strip_non_empty(v)
 
     @field_validator("rules")
     @classmethod
@@ -351,7 +374,7 @@ class AuditJobCreate(SQLModel):
     framework_id: int
 
 class AuditJobBatchCreate(SQLModel):
-    document_ids: List[int]
+    document_ids: List[int] = Field(min_length=1, max_length=50)
     framework_id: int
 
 class AuditFindingOverride(SQLModel):
@@ -395,9 +418,16 @@ class AuditScheduleUpdate(SQLModel):
 
 
 class FrameworkUpdate(SQLModel):
-    name: Optional[str] = None
-    description: Optional[str] = None
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    description: Optional[str] = Field(default=None, min_length=1, max_length=2000)
     rules: Optional[List[Dict[str, Any]]] = None
+
+    @field_validator("name", "description")
+    @classmethod
+    def _validate_non_empty_opt(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None:
+            return _strip_non_empty(v)
+        return v
 
     @field_validator("rules")
     @classmethod

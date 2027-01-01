@@ -75,6 +75,7 @@ services:
       - SEED_STARTER_FRAMEWORKS=${SEED_STARTER_FRAMEWORKS:-True}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost,http://127.0.0.1}
       - TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      - ENABLE_IN_PROCESS_SCHEDULER=${ENABLE_IN_PROCESS_SCHEDULER:-false}
       - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
       - SMTP_HOST=${SMTP_HOST:-}
       - SMTP_PORT=${SMTP_PORT:-587}
@@ -150,6 +151,27 @@ services:
       redis:
         condition: service_healthy
       vector-db:
+        condition: service_healthy
+    networks:
+      - auditor-network
+
+  celery-beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.worker
+    container_name: contract_beat
+    command: celery -A app.worker.celery_app beat --loglevel=info
+    environment:
+      - ENV=${ENV:-development}
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password123}@postgres:5432/${POSTGRES_DB:-contract_auditor}
+      - REDIS_URL=redis://redis:6379/0
+      - QDRANT_URL=http://vector-db:6333
+      - JWT_SECRET=${JWT_SECRET:-change-me-dev-secret-not-for-production}
+      - UPLOAD_DIR=/workspace/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     networks:
       - auditor-network

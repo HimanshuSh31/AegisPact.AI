@@ -32,6 +32,71 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/v1/auth/token")
 _MAX_REVOKED_TOKENS = 10_000
 _REVOKED_TOKENS: "OrderedDict[str, float]" = OrderedDict()
 _STREAM_TICKETS: "OrderedDict[str, tuple[float, dict[str, Any]]]" = OrderedDict()
+_DUMMY_PASSWORD_HASH: Optional[str] = None
+_LOGIN_FAILURES: "OrderedDict[str, list[float]]" = OrderedDict()
+_LOGIN_LOCKOUT_WINDOW_SECONDS = 900
+_LOGIN_LOCKOUT_MAX_ATTEMPTS = 10
+
+
+def get_dummy_password_hash() -> str:
+    """Return a cached valid PBKDF2 hash used for constant-cost unknown-email login checks."""
+    global _DUMMY_PASSWORD_HASH
+    if _DUMMY_PASSWORD_HASH is None:
+        _DUMMY_PASSWORD_HASH = get_password_hash(secrets.token_urlsafe(24))
+    return _DUMMY_PASSWORD_HASH
+
+
+async def is_account_locked(email: str) -> bool:
+    key = f"login_fail:{email}"
+    now = time.time()
+    if not redis_recently_offline():
+        try:
+            r = get_redis_client()
+            val = await r.get(key)
+            mark_redis_online()
+            if val is not None and int(val) >= _LOGIN_LOCKOUT_MAX_ATTEMPTS:
+                return True
+            return False
+        except Exception:
+            mark_redis_offline()
+    attempts = [ts for ts in _LOGIN_FAILURES.get(email, []) if now - ts < _LOGIN_LOCKOUT_WINDOW_SECONDS]
+    if attempts:
+        _LOGIN_FAILURES[email] = attempts
+    else:
+        _LOGIN_FAILURES.pop(email, None)
+    return len(attempts) >= _LOGIN_LOCKOUT_MAX_ATTEMPTS
+
+
+async def record_login_failure(email: str) -> None:
+    key = f"login_fail:{email}"
+    now = time.time()
+    if not redis_recently_offline():
+        try:
+            r = get_redis_client()
+            count = await r.incr(key)
+            if count == 1:
+                await r.expire(key, _LOGIN_LOCKOUT_WINDOW_SECONDS)
+            mark_redis_online()
+            return
+        except Exception:
+            mark_redis_offline()
+    attempts = [ts for ts in _LOGIN_FAILURES.get(email, []) if now - ts < _LOGIN_LOCKOUT_WINDOW_SECONDS]
+    attempts.append(now)
+    _LOGIN_FAILURES[email] = attempts
+    _LOGIN_FAILURES.move_to_end(email)
+    while len(_LOGIN_FAILURES) > 5000:
+        _LOGIN_FAILURES.popitem(last=False)
+
+
+async def clear_login_failures(email: str) -> None:
+    _LOGIN_FAILURES.pop(email, None)
+    if not redis_recently_offline():
+        try:
+            r = get_redis_client()
+            await r.delete(f"login_fail:{email}")
+            mark_redis_online()
+        except Exception:
+            mark_redis_offline()
 
 
 def _ab64_encode(data: bytes) -> str:
@@ -88,23 +153,56 @@ async def is_token_revoked(jti: Optional[str]) -> bool:
     return False
 
 
+async def claim_token_revocation(jti: Optional[str], exp: Optional[int] = None) -> bool:
+    """
+    Atomically mark a token JTI as revoked. Returns True if newly claimed,
+    or False if the token was already revoked (prevents concurrent refresh races).
+    """
+    if not jti:
+        return True
+    now = time.time()
+    ttl = max(int((exp or (now + 7 * 24 * 3600)) - now), 1)
+    _prune_revoked_tokens()
+    if jti in _REVOKED_TOKENS:
+        return False
+    if not redis_recently_offline():
+        try:
+            r = get_redis_client()
+            claimed = await r.set(f"revoked_jti:{jti}", "1", nx=True, ex=ttl)
+            mark_redis_online()
+            if not claimed:
+                _REVOKED_TOKENS[jti] = float(exp or (now + ttl))
+                return False
+            _REVOKED_TOKENS[jti] = float(exp or (now + ttl))
+            _REVOKED_TOKENS.move_to_end(jti)
+            return True
+        except Exception:
+            mark_redis_offline()
+    _REVOKED_TOKENS[jti] = float(exp or (now + ttl))
+    _REVOKED_TOKENS.move_to_end(jti)
+    return True
+
+
 async def issue_stream_ticket(user: User, job_id: int, ttl_seconds: int = 30) -> str:
     ticket = secrets.token_urlsafe(32)
     payload = {"user_id": user.id, "tv": user.token_version, "job_id": job_id}
-    now = time.time()
+    stored_in_redis = False
     if not redis_recently_offline():
         try:
             r = get_redis_client()
             await r.setex(f"stream_ticket:{ticket}", ttl_seconds, json.dumps(payload))
             mark_redis_online()
+            stored_in_redis = True
         except Exception:
             mark_redis_offline()
-    expired = [k for k, (exp_ts, _) in _STREAM_TICKETS.items() if exp_ts <= now]
-    for k in expired:
-        _STREAM_TICKETS.pop(k, None)
-    _STREAM_TICKETS[ticket] = (now + ttl_seconds, payload)
-    while len(_STREAM_TICKETS) > 5000:
-        _STREAM_TICKETS.popitem(last=False)
+    if not stored_in_redis:
+        now = time.time()
+        expired = [k for k, (exp_ts, _) in _STREAM_TICKETS.items() if exp_ts <= now]
+        for k in expired:
+            _STREAM_TICKETS.pop(k, None)
+        _STREAM_TICKETS[ticket] = (now + ttl_seconds, payload)
+        while len(_STREAM_TICKETS) > 5000:
+            _STREAM_TICKETS.popitem(last=False)
     return ticket
 
 
@@ -116,11 +214,17 @@ async def consume_stream_ticket(ticket: str, job_id: int) -> Optional[dict[str, 
         try:
             r = get_redis_client()
             key = f"stream_ticket:{ticket}"
-            raw = await r.get(key)
+            try:
+                raw = await r.getdel(key)
+            except Exception:
+                # Fallback for older Redis servers lacking GETDEL
+                raw = await r.eval(
+                    "local v = redis.call('GET', KEYS[1]); if v then redis.call('DEL', KEYS[1]); end; return v",
+                    1,
+                    key,
+                )
             mark_redis_online()
             if raw:
-                await r.delete(key)
-                _STREAM_TICKETS.pop(ticket, None)
                 data = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
         except Exception:
             mark_redis_offline()

@@ -967,35 +967,16 @@ async def _run_security_endpoint_checks():
                 )
                 assert self_demote.status_code == 400
 
-                # Retry & Delete succeed on overridden audits even when OverrideAuditLog rows exist (FK cascade)
+                # Retry creates a new AuditJob for overridden/completed jobs while preserving OverrideAuditLog
                 retry_overridden = await client.post(f"/api/v1/audits/{b_job_id}/retry", headers=hdr_b)
                 assert retry_overridden.status_code == 202
+                assert retry_overridden.json()["id"] != b_job_id
 
-                # Insert a fresh finding & OverrideAuditLog entry, then verify admin DELETE cascades cleanly
-                async with async_session_maker() as db:
-                    f2 = AuditFinding(
-                        audit_job_id=b_job_id,
-                        rule_id="B1",
-                        status=FindingStatus.WARNING,
-                        explanation="Needs review",
-                        severity=Severity.MEDIUM,
-                    )
-                    db.add(f2)
-                    await db.commit()
-                    await db.refresh(f2)
-                    log_row = OverrideAuditLog(
-                        audit_job_id=b_job_id,
-                        finding_id=f2.id,
-                        actor_id=beta_uid,
-                        actor_email="beta_admin@example.com",
-                        previous_status=FindingStatus.WARNING,
-                        new_status=FindingStatus.COMPLIANT,
-                        previous_explanation="Needs review",
-                        new_explanation="Cleared prior to deletion",
-                    )
-                    db.add(log_row)
-                    await db.commit()
+                preserved_hist = await client.get(f"/api/v1/audits/{b_job_id}/override-history", headers=hdr_b)
+                assert preserved_hist.status_code == 200
+                assert len(preserved_hist.json()) == 1
 
+                # Delete cascades cleanly on overridden audit jobs
                 del_overridden = await client.delete(f"/api/v1/audits/{b_job_id}", headers=hdr_b)
                 assert del_overridden.status_code == 200
         finally:

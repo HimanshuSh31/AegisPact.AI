@@ -2,24 +2,31 @@ import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from jose import JWTError, jwt
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from app.activity import record_activity
 from app.auth import (
+    claim_token_revocation,
+    clear_login_failures,
     create_access_token,
     create_refresh_token,
     get_current_user,
+    get_dummy_password_hash,
     get_password_hash,
+    is_account_locked,
     is_token_revoked,
     issue_stream_ticket,
     needs_password_rehash,
+    record_login_failure,
     revoke_token,
     verify_password,
 )
 from app.config import settings
 from app.database import get_db
 from app.deps import limiter, verify_cookie_origin
+from app.logger import get_logger
 from app.models import (
     AuditJob,
     Document,
@@ -32,6 +39,7 @@ from app.models import (
     UserRole,
 )
 
+log = get_logger(__name__)
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
 
@@ -61,37 +69,41 @@ async def register(
             detail="Organization already exists. Please choose a different organization name.",
         )
 
-    org = Organization(name=user_data.organization_name)
-    db.add(org)
-    await db.flush()
+    try:
+        org = Organization(name=user_data.organization_name)
+        db.add(org)
+        await db.flush()
 
-    hashed_pw = await asyncio.to_thread(get_password_hash, user_data.password)
-    user = User(
-        email=user_data.email,
-        hashed_password=hashed_pw,
-        full_name=user_data.full_name,
-        organization_id=org.id,
-        is_admin=True,
-        role=UserRole.ADMIN,
-    )
-    db.add(user)
-    await db.flush()
+        hashed_pw = await asyncio.to_thread(get_password_hash, user_data.password)
+        user = User(
+            email=user_data.email,
+            hashed_password=hashed_pw,
+            full_name=user_data.full_name,
+            organization_id=org.id,
+            is_admin=True,
+            role=UserRole.ADMIN,
+        )
+        db.add(user)
+        await db.flush()
 
-    await record_activity(
-        db,
-        organization_id=org.id,
-        actor_id=user.id,
-        actor_email=user.email,
-        action="user.registered",
-        resource_type="organization",
-        resource_id=org.id,
-        detail=f"Organization '{org.name}' initialized by {user.email}.",
-        request=request,
-    )
+        await record_activity(
+            db,
+            organization_id=org.id,
+            actor_id=user.id,
+            actor_email=user.email,
+            action="user.registered",
+            resource_type="organization",
+            resource_id=org.id,
+            detail=f"Organization '{org.name}' initialized by {user.email}.",
+            request=request,
+        )
 
-    await db.commit()
-    await db.refresh(user)
-    return user
+        await db.commit()
+        await db.refresh(user)
+        return user
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail="Email or organization already registered.")
 
 
 @router.post(
@@ -107,14 +119,18 @@ async def login_for_access_token(
     db: AsyncSession = Depends(get_db),
 ):
     normalized_email = form_data.username.strip().lower()
+    if await is_account_locked(normalized_email):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts. Please wait and try again.",
+        )
+
     stmt = select(User).where(User.email == normalized_email)
     user = (await db.execute(stmt)).scalar_one_or_none()
-    pw_valid = (
-        await asyncio.to_thread(verify_password, form_data.password, user.hashed_password)
-        if user
-        else False
-    )
+    pw_hash = user.hashed_password if user else get_dummy_password_hash()
+    pw_valid = await asyncio.to_thread(verify_password, form_data.password, pw_hash)
     if not user or not pw_valid:
+        await record_login_failure(normalized_email)
         if user:
             await record_activity(
                 db,
@@ -138,6 +154,7 @@ async def login_for_access_token(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account is disabled",
         )
+    await clear_login_failures(normalized_email)
     if needs_password_rehash(user.hashed_password):
         user.hashed_password = await asyncio.to_thread(get_password_hash, form_data.password)
         db.add(user)
@@ -217,7 +234,10 @@ async def refresh_access_token(
     if token_ver != user.token_version:
         raise HTTPException(status_code=401, detail="Session invalidated; please log in again")
 
-    await revoke_token(jti, exp)
+    claimed = await claim_token_revocation(jti, exp)
+    if not claimed:
+        log.warning("refresh_token_reuse_detected", user_id=user.id, jti=jti)
+        raise HTTPException(status_code=401, detail="Refresh token already used or revoked")
 
     new_access_token = create_access_token(data={"sub": user.email, "user_id": user.id, "tv": user.token_version})
     new_refresh_token = create_refresh_token(data={"sub": user.email, "user_id": user.id, "tv": user.token_version})
@@ -238,12 +258,18 @@ async def refresh_access_token(
     "/logout",
     summary="Logout user and clear refresh token cookie",
 )
-async def logout_user(request: Request, response: Response):
+async def logout_user(
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
     verify_cookie_origin(request)
+    actor_user_id = None
     refresh_token = request.cookies.get("refresh_token")
     if refresh_token:
         try:
             payload = jwt.decode(refresh_token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+            actor_user_id = actor_user_id or payload.get("user_id")
             await revoke_token(payload.get("jti"), payload.get("exp"))
         except JWTError:
             pass
@@ -253,9 +279,26 @@ async def logout_user(request: Request, response: Response):
         access_token = auth_header.split(" ", 1)[1].strip()
         try:
             payload = jwt.decode(access_token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+            actor_user_id = actor_user_id or payload.get("user_id")
             await revoke_token(payload.get("jti"), payload.get("exp"))
         except JWTError:
             pass
+
+    if actor_user_id:
+        user_record = await db.get(User, actor_user_id)
+        if user_record:
+            await record_activity(
+                db,
+                organization_id=user_record.organization_id,
+                actor_id=user_record.id,
+                actor_email=user_record.email,
+                action="auth.logout",
+                resource_type="user",
+                resource_id=user_record.id,
+                detail="User signed out.",
+                request=request,
+            )
+            await db.commit()
 
     response.delete_cookie(
         key="refresh_token",
@@ -285,6 +328,10 @@ async def change_password(
     if payload.current_password == payload.new_password:
         raise HTTPException(status_code=400, detail="New password must differ from current password.")
 
+    user_record = await db.get(User, current_user.id)
+    if not user_record:
+        raise HTTPException(status_code=401, detail="Could not validate credentials")
+
     old_refresh = request.cookies.get("refresh_token")
     if old_refresh:
         try:
@@ -301,10 +348,6 @@ async def change_password(
             await revoke_token(acc_payload.get("jti"), acc_payload.get("exp"))
         except JWTError:
             pass
-
-    user_record = await db.get(User, current_user.id)
-    if not user_record:
-        raise HTTPException(status_code=401, detail="Could not validate credentials")
 
     user_record.hashed_password = await asyncio.to_thread(get_password_hash, payload.new_password)
     user_record.token_version = (user_record.token_version or 1) + 1

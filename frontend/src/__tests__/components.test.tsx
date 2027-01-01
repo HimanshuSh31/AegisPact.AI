@@ -204,4 +204,20 @@ describe("Frontend UI Components & Accessibility", () => {
     expect(failedLabel.className).toContain("text-rose-300");
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
+
+  it("ProgressStream renders failure state cleanly even when failure arrives at step 1 after later steps", async () => {
+    vi.spyOn(auditsApi, "streamProgress").mockImplementation((_jobId, onMessage, onDone) => {
+      onMessage({ step: 2, total: 4, status: "PROCESSING", message: "Auditing rule 1/2...", done: false });
+      onMessage({ step: 1, total: 1, status: "FAILED", message: "Worker crash", done: true });
+      onDone?.();
+      return { close: vi.fn() };
+    });
+
+    render(<ProgressStream jobId={89} onComplete={vi.fn()} onError={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/FAILED \(100%\)/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText("Worker crash").className).toContain("text-rose-300");
+  });
 });

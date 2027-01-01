@@ -5,8 +5,6 @@ import { useRouter } from "next/navigation";
 import {
   Users,
   UserPlus,
-  Shield,
-  ShieldOff,
   UserCheck,
   UserX,
   KeyRound,
@@ -19,8 +17,9 @@ import { SubpageHeader } from "@/components/SubpageHeader";
 
 export default function TeamPage() {
   const router = useRouter();
-  const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   const { success: toastSuccess, error: toastError } = useToast();
+  const isAdmin = Boolean(user && (user.is_admin || user.role === "ADMIN"));
 
   const [members, setMembers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
@@ -31,7 +30,7 @@ export default function TeamPage() {
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [role, setRole] = useState<"ADMIN" | "AUDITOR" | "VIEWER">("AUDITOR");
 
   const [currentPw, setCurrentPw] = useState("");
   const [newPw, setNewPw] = useState("");
@@ -46,6 +45,12 @@ export default function TeamPage() {
 
   const loadMembers = useCallback(async () => {
     if (!isAuthenticated) return;
+    if (user && !isAdmin) {
+      setMembers([]);
+      setForbiddenMessage("Administrator privileges are required to view or manage team members.");
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setForbiddenMessage(null);
     try {
@@ -60,7 +65,7 @@ export default function TeamPage() {
     } finally {
       setLoading(false);
     }
-  }, [isAuthenticated, toastError]);
+  }, [isAuthenticated, user, isAdmin, toastError]);
 
   useEffect(() => {
     loadMembers();
@@ -74,13 +79,14 @@ export default function TeamPage() {
         full_name: fullName,
         email,
         password,
-        is_admin: isAdmin,
+        is_admin: role === "ADMIN",
+        role,
       });
       setMembers((prev) => [...prev, created]);
       setFullName("");
       setEmail("");
       setPassword("");
-      setIsAdmin(false);
+      setRole("AUDITOR");
       toastSuccess("Member Added", `${created.full_name} added to your organization.`);
     } catch (e: any) {
       toastError("Add Member Failed", e?.message || "Verify administrator access and input fields.");
@@ -89,7 +95,10 @@ export default function TeamPage() {
     }
   };
 
-  const handleToggle = async (member: User, patch: { is_active?: boolean; is_admin?: boolean }) => {
+  const handleToggle = async (
+    member: User,
+    patch: { is_active?: boolean; is_admin?: boolean; role?: "ADMIN" | "AUDITOR" | "VIEWER" }
+  ) => {
     setUpdatingId(member.id);
     try {
       const updated = await usersApi.update(member.id, patch);
@@ -126,7 +135,7 @@ export default function TeamPage() {
     }
   };
 
-  if (authLoading) {
+  if (authLoading || !isAuthenticated) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center">
         <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
@@ -144,89 +153,98 @@ export default function TeamPage() {
       />
 
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 grid gap-8 lg:grid-cols-12">
-        {/* Invite Member Form */}
+        {/* Invite Member Form + Account Security */}
         <section className="lg:col-span-4 rounded-xl border border-slate-900 bg-slate-900/20 p-6 space-y-6 h-fit">
-          <div>
-            <h2 className="text-base font-bold text-white flex items-center gap-2">
-              <UserPlus className="h-4 w-4 text-indigo-400" /> Add Team Member
-            </h2>
-            <p className="text-xs text-slate-500 mt-1">
-              Onboard reviewers or administrators within your organization tenant.
-            </p>
-          </div>
+          {isAdmin ? (
+            <>
+              <div>
+                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                  <UserPlus className="h-4 w-4 text-indigo-400" /> Add Team Member
+                </h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  Onboard reviewers or administrators within your organization tenant.
+                </p>
+              </div>
 
-          <form onSubmit={handleCreate} className="space-y-4">
-            <div className="space-y-1.5">
-              <label htmlFor="team-full-name" className="text-xs font-semibold text-slate-400">Full Name</label>
-              <input
-                id="team-full-name"
-                name="full_name"
-                type="text"
-                autoComplete="name"
-                required
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="Sarah Chen"
-                className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
-              />
+              <form onSubmit={handleCreate} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label htmlFor="team-full-name" className="text-xs font-semibold text-slate-400">Full Name</label>
+                  <input
+                    id="team-full-name"
+                    name="full_name"
+                    type="text"
+                    autoComplete="name"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Sarah Chen"
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="team-email" className="text-xs font-semibold text-slate-400">Email Address</label>
+                  <input
+                    id="team-email"
+                    name="email"
+                    type="email"
+                    autoComplete="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="sarah@acmecorp.com"
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="team-password" className="text-xs font-semibold text-slate-400">Temporary Password</label>
+                  <input
+                    id="team-password"
+                    name="password"
+                    type="password"
+                    autoComplete="new-password"
+                    required
+                    minLength={8}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Minimum 8 characters"
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="team-role-select" className="text-xs font-semibold text-slate-400">Access Role</label>
+                  <select
+                    id="team-role-select"
+                    value={role}
+                    onChange={(e) => setRole(e.target.value as "ADMIN" | "AUDITOR" | "VIEWER")}
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
+                  >
+                    <option value="AUDITOR">Auditor / Reviewer (Run audits &amp; override findings)</option>
+                    <option value="VIEWER">Viewer (Read-only access)</option>
+                    <option value="ADMIN">Administrator (Full org &amp; policy controls)</option>
+                  </select>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={submitting || Boolean(forbiddenMessage)}
+                  className="w-full rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white py-2.5 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                >
+                  {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="h-4 w-4" />}
+                  Add Team Member
+                </button>
+              </form>
+            </>
+          ) : (
+            <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 text-xs text-slate-400">
+              Only organization administrators can add or modify team members. You can manage your own password below.
             </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="team-email" className="text-xs font-semibold text-slate-400">Email Address</label>
-              <input
-                id="team-email"
-                name="email"
-                type="email"
-                autoComplete="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="sarah@acmecorp.com"
-                className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="team-password" className="text-xs font-semibold text-slate-400">Temporary Password</label>
-              <input
-                id="team-password"
-                name="password"
-                type="password"
-                autoComplete="new-password"
-                required
-                minLength={8}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 8 characters"
-                className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
-              />
-            </div>
-
-            <div className="flex items-center gap-2.5 rounded-lg border border-slate-800 bg-slate-950/40 px-3.5 py-2.5 text-xs text-slate-300">
-              <input
-                id="team-is-admin"
-                type="checkbox"
-                checked={isAdmin}
-                onChange={(e) => setIsAdmin(e.target.checked)}
-                className="rounded border-slate-700 bg-slate-900 text-indigo-600 focus:ring-indigo-500"
-              />
-              <label htmlFor="team-is-admin" className="cursor-pointer select-none">
-                Grant Administrator Role (frameworks, documents &amp; user management)
-              </label>
-            </div>
-
-            <button
-              type="submit"
-              disabled={submitting || Boolean(forbiddenMessage)}
-              className="w-full rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white py-2.5 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
-            >
-              {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="h-4 w-4" />}
-              Add Team Member
-            </button>
-          </form>
+          )}
 
           {/* Self-service Password Change (available to all signed-in roles) */}
-          <div className="border-t border-slate-900 pt-6 space-y-4">
+          <div className={isAdmin ? "border-t border-slate-900 pt-6 space-y-4" : "space-y-4"}>
             <div>
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <KeyRound className="h-4 w-4 text-emerald-400" /> Account Security
@@ -337,6 +355,7 @@ export default function TeamPage() {
               {members.map((m) => {
                 const active = m.is_active !== false;
                 const busy = updatingId === m.id;
+                const memberRole = m.role || (m.is_admin ? "ADMIN" : "AUDITOR");
                 return (
                   <div
                     key={m.id}
@@ -347,12 +366,14 @@ export default function TeamPage() {
                         <span className="text-sm font-semibold text-white">{m.full_name}</span>
                         <span
                           className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                            m.is_admin
+                            memberRole === "ADMIN"
                               ? "bg-indigo-950/70 text-indigo-300 border border-indigo-800/50"
-                              : "bg-slate-900 text-slate-400 border border-slate-800"
+                              : memberRole === "VIEWER"
+                                ? "bg-amber-950/60 text-amber-300 border border-amber-800/50"
+                                : "bg-slate-900 text-slate-400 border border-slate-800"
                           }`}
                         >
-                          {m.is_admin ? "Admin" : "Reviewer"}
+                          {memberRole === "ADMIN" ? "Admin" : memberRole === "VIEWER" ? "Viewer" : "Auditor"}
                         </span>
                         <span
                           className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
@@ -367,31 +388,39 @@ export default function TeamPage() {
                       <p className="text-xs text-slate-400 font-mono">{m.email}</p>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleToggle(m, { is_admin: !m.is_admin })}
-                        className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/60 hover:border-indigo-700/60 px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white disabled:opacity-50 transition-colors"
-                      >
-                        {m.is_admin ? <ShieldOff className="h-3.5 w-3.5 text-amber-400" /> : <Shield className="h-3.5 w-3.5 text-indigo-400" />}
-                        {m.is_admin ? "Make Reviewer" : "Make Admin"}
-                      </button>
+                    {isAdmin && (
+                      <div className="flex items-center gap-2">
+                        <label htmlFor={`member-role-${m.id}`} className="sr-only">Role for {m.full_name}</label>
+                        <select
+                          id={`member-role-${m.id}`}
+                          disabled={busy}
+                          value={memberRole}
+                          onChange={(e) => {
+                            const next = e.target.value as "ADMIN" | "AUDITOR" | "VIEWER";
+                            handleToggle(m, { role: next, is_admin: next === "ADMIN" });
+                          }}
+                          className="rounded-lg border border-slate-800 bg-slate-900/60 px-2.5 py-1.5 text-xs font-medium text-slate-300 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
+                        >
+                          <option value="ADMIN">Admin</option>
+                          <option value="AUDITOR">Auditor</option>
+                          <option value="VIEWER">Viewer</option>
+                        </select>
 
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleToggle(m, { is_active: !active })}
-                        className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50 transition-colors ${
-                          active
-                            ? "border-rose-900/40 bg-rose-950/20 text-rose-300 hover:bg-rose-950/40"
-                            : "border-emerald-900/40 bg-emerald-950/20 text-emerald-300 hover:bg-emerald-950/40"
-                        }`}
-                      >
-                        {active ? <UserX className="h-3.5 w-3.5" /> : <UserCheck className="h-3.5 w-3.5" />}
-                        {active ? "Disable" : "Activate"}
-                      </button>
-                    </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleToggle(m, { is_active: !active })}
+                          className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50 transition-colors ${
+                            active
+                              ? "border-rose-900/40 bg-rose-950/20 text-rose-300 hover:bg-rose-950/40"
+                              : "border-emerald-900/40 bg-emerald-950/20 text-emerald-300 hover:bg-emerald-950/40"
+                          }`}
+                        >
+                          {active ? <UserX className="h-3.5 w-3.5" /> : <UserCheck className="h-3.5 w-3.5" />}
+                          {active ? "Disable" : "Activate"}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}

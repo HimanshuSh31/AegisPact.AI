@@ -3,6 +3,7 @@ from datetime import datetime
 from enum import Enum
 from typing import List, Optional, Dict, Any
 from pydantic import field_validator
+from sqlalchemy import Index, UniqueConstraint
 from sqlmodel import SQLModel, Field, Relationship, JSON, Column
 from app.time_utils import utc_now
 
@@ -25,6 +26,11 @@ class Severity(str, Enum):
     LOW = "LOW"
     INFO = "INFO"
 
+class UserRole(str, Enum):
+    ADMIN = "ADMIN"
+    AUDITOR = "AUDITOR"
+    VIEWER = "VIEWER"
+
 # Database Models
 class Organization(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -42,6 +48,7 @@ class User(SQLModel, table=True):
     full_name: str
     is_active: bool = Field(default=True)
     is_admin: bool = Field(default=False)
+    role: UserRole = Field(default=UserRole.AUDITOR)
     token_version: int = Field(default=1)
     organization_id: int = Field(foreign_key="organization.id", index=True)
     created_at: datetime = Field(default_factory=utc_now)
@@ -57,10 +64,11 @@ class Document(SQLModel, table=True):
     file_path: str
     file_type: str
     size_bytes: int
+    content_hash: Optional[str] = Field(default=None, index=True)
     organization_id: int = Field(foreign_key="organization.id", index=True)
     uploader_id: int = Field(foreign_key="user.id", index=True)
-    created_at: datetime = Field(default_factory=utc_now)
-    status: JobStatus = Field(default=JobStatus.PENDING)
+    created_at: datetime = Field(default_factory=utc_now, index=True)
+    status: JobStatus = Field(default=JobStatus.PENDING, index=True)
     
     # Store parsed JSON layout maps and extracted tables
     # Structure: {"pages": [{"page_number": 1, "text": "...", "tables": [...]}]}
@@ -73,6 +81,9 @@ class Document(SQLModel, table=True):
 
 class ComplianceFramework(SQLModel, table=True):
     __tablename__ = "compliance_framework"  # pluralizing issue in SQLModel
+    __table_args__ = (
+        UniqueConstraint("organization_id", "name", name="uq_framework_org_name"),
+    )
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = Field(index=True)
     description: str
@@ -91,14 +102,16 @@ class AuditJob(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     document_id: int = Field(foreign_key="document.id", index=True)
     framework_id: int = Field(foreign_key="compliance_framework.id", index=True)
-    status: JobStatus = Field(default=JobStatus.PENDING)
-    score: float = Field(default=0.0)  # Compliance Score (0-100%)
-    started_at: datetime = Field(default_factory=utc_now)
+    status: JobStatus = Field(default=JobStatus.PENDING, index=True)
+    score: Optional[float] = Field(default=0.0)  # Compliance Score (0-100%, None while pending/failed)
+    started_at: datetime = Field(default_factory=utc_now, index=True)
     completed_at: Optional[datetime] = Field(default=None)
     run_by_id: int = Field(foreign_key="user.id", index=True)
+    error_message: Optional[str] = Field(default=None)
     
-    # Ragas evaluation outcomes stored directly on job metadata
+    # Ragas evaluation outcomes and LLM telemetry stored directly on job metadata
     eval_result: Optional[Dict[str, Any]] = Field(default=None, sa_column=Column(JSON))
+    telemetry: Optional[Dict[str, Any]] = Field(default=None, sa_column=Column(JSON))
 
     # Relationships
     document: Document = Relationship(back_populates="audit_jobs")
@@ -126,6 +139,20 @@ class AuditFinding(SQLModel, table=True):
     overridden_explanation: Optional[str] = Field(default=None)
     overridden_by_id: Optional[int] = Field(default=None, foreign_key="user.id")
     overridden_at: Optional[datetime] = Field(default=None)
+
+
+class OverrideAuditLog(SQLModel, table=True):
+    __tablename__ = "override_audit_log"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    audit_job_id: int = Field(foreign_key="audit_job.id", index=True)
+    finding_id: int = Field(foreign_key="audit_finding.id", index=True)
+    actor_id: int = Field(foreign_key="user.id", index=True)
+    actor_email: str
+    previous_status: FindingStatus
+    new_status: FindingStatus
+    previous_explanation: Optional[str] = Field(default=None)
+    new_explanation: str
+    created_at: datetime = Field(default_factory=utc_now, index=True)
 
 # Pydantic schemas for request / response serialization
 def _validate_rules_list(rules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -188,6 +215,7 @@ class TeamMemberCreate(SQLModel):
     password: str
     full_name: str
     is_admin: bool = False
+    role: Optional[UserRole] = None
 
     @field_validator("email")
     @classmethod
@@ -208,6 +236,7 @@ class TeamMemberCreate(SQLModel):
 class TeamMemberUpdate(SQLModel):
     is_active: Optional[bool] = None
     is_admin: Optional[bool] = None
+    role: Optional[UserRole] = None
 
 
 class PasswordChangeRequest(SQLModel):
@@ -239,6 +268,7 @@ class UserRead(SQLModel):
     organization_id: int
     is_admin: bool
     is_active: bool = True
+    role: UserRole = UserRole.AUDITOR
 
 class OrganizationRead(SQLModel):
     id: int
@@ -285,6 +315,10 @@ class AuditFindingOverride(SQLModel):
 
 class AuditSchedule(SQLModel, table=True):
     __tablename__ = "audit_schedule"
+    __table_args__ = (
+        Index("ix_audit_schedule_active_next", "is_active", "next_run_at"),
+        UniqueConstraint("document_id", "framework_id", name="uq_schedule_doc_fw"),
+    )
     id: Optional[int] = Field(default=None, primary_key=True)
     document_id: int = Field(foreign_key="document.id", index=True)
     framework_id: int = Field(foreign_key="compliance_framework.id", index=True)

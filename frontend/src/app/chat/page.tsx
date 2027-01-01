@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
   Shield, MessageSquare, Send, Loader2,
-  BookOpen, HelpCircle, FileText, CheckCircle2
+  BookOpen, HelpCircle, FileText, CheckCircle2, PanelRightOpen, X
 } from "lucide-react";
 import { documentsApi, type Document } from "@/lib/api";
 import { SubpageHeader } from "@/components/SubpageHeader";
@@ -29,6 +29,7 @@ export default function ContractChatPage() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState<string>("");
   const [sending, setSending] = useState<boolean>(false);
+  const [citationsOpen, setCitationsOpen] = useState<boolean>(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const selectedDocIdRef = useRef<string>("");
@@ -98,7 +99,7 @@ export default function ContractChatPage() {
 
   const activeDoc = documents.find((d) => String(d.id) === selectedDocId);
 
-  if (authLoading || loadingDocs) {
+  if (authLoading || !isAuthenticated || loadingDocs) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center">
         <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
@@ -111,7 +112,7 @@ export default function ContractChatPage() {
   const activeCitations = lastAssistantMsg?.citations || [];
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+    <div className="h-dvh overflow-hidden bg-slate-950 text-slate-100 flex flex-col">
       {/* Top nav */}
       <SubpageHeader
         title="Conversational RAG Chat"
@@ -120,28 +121,38 @@ export default function ContractChatPage() {
       />
 
       {/* Main chat workspace split layout */}
-      <div className="flex-1 flex overflow-hidden min-h-0">
+      <div className="flex-1 flex overflow-hidden min-h-0 relative">
         {/* Left Side: Chat Panel */}
-        <main className="flex-1 flex flex-col bg-slate-950/40 border-r border-slate-900 min-w-0">
+        <main className="flex-1 flex flex-col bg-slate-950/40 border-r border-slate-900 min-w-0 min-h-0">
           {/* Contract Selector Header */}
           <div className="border-b border-slate-900 bg-slate-950/40 p-4 shrink-0">
-            <div className="max-w-3xl mx-auto flex items-center gap-4 flex-wrap">
-              <label htmlFor="chat-doc-select" className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Select Document:</label>
-              <select
-                id="chat-doc-select"
-                value={selectedDocId}
-                disabled={sending}
-                onChange={(e) => {
-                  setSelectedDocId(e.target.value);
-                  setMessages([]); // Clear chat history on document switch
-                }}
-                className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs font-semibold text-slate-200 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
+            <div className="max-w-3xl mx-auto flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-3 flex-wrap">
+                <label htmlFor="chat-doc-select" className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Select Document:</label>
+                <select
+                  id="chat-doc-select"
+                  value={selectedDocId}
+                  disabled={sending}
+                  onChange={(e) => {
+                    setSelectedDocId(e.target.value);
+                    setMessages([]); // Clear chat history on document switch
+                  }}
+                  className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs font-semibold text-slate-200 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
+                >
+                  <option value="">— Select Contract —</option>
+                  {documents.map((d) => (
+                    <option key={d.id} value={d.id}>{d.name}</option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCitationsOpen((v) => !v)}
+                className="lg:hidden inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:text-white transition-colors"
               >
-                <option value="">— Select Contract —</option>
-                {documents.map((d) => (
-                  <option key={d.id} value={d.id}>{d.name}</option>
-                ))}
-              </select>
+                <PanelRightOpen className="h-3.5 w-3.5 text-indigo-400" />
+                Citations ({activeCitations.length})
+              </button>
             </div>
           </div>
 
@@ -216,6 +227,7 @@ export default function ContractChatPage() {
               />
               <button
                 type="submit"
+                aria-label="Send message"
                 disabled={!selectedDocId || sending || !input.trim()}
                 className="rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 text-white px-4 flex items-center justify-center transition-colors shadow-lg"
               >
@@ -225,15 +237,34 @@ export default function ContractChatPage() {
           </div>
         </main>
 
+        {/* Mobile Citations backdrop */}
+        {citationsOpen && (
+          <div
+            aria-hidden="true"
+            className="fixed inset-0 z-30 bg-black/60 lg:hidden"
+            onClick={() => setCitationsOpen(false)}
+          />
+        )}
+
         {/* Right Side: Citations sidebar panel */}
-        <aside className="w-80 bg-slate-950/20 border-l border-slate-900 hidden lg:flex flex-col overflow-hidden">
-          <div className="p-4 border-b border-slate-900 shrink-0">
-            <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-              <BookOpen className="h-4 w-4" /> Grounding Citations
-            </h3>
-            <p className="text-[10px] text-slate-500 mt-1 leading-normal">
-              Direct verbatim proofs matched from the contract to answer the query.
-            </p>
+        <aside className={`${citationsOpen ? "flex fixed inset-y-0 right-0 z-40 shadow-2xl" : "hidden"} lg:static lg:z-auto lg:flex w-80 max-w-full bg-slate-950 lg:bg-slate-950/20 border-l border-slate-900 flex-col overflow-hidden`}>
+          <div className="p-4 border-b border-slate-900 shrink-0 flex items-start justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+                <BookOpen className="h-4 w-4" /> Grounding Citations
+              </h3>
+              <p className="text-[10px] text-slate-500 mt-1 leading-normal">
+                Direct verbatim proofs matched from the contract to answer the query.
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Close citations drawer"
+              onClick={() => setCitationsOpen(false)}
+              className="lg:hidden rounded-lg border border-slate-800 p-1 text-slate-400 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
 
           <div className="flex-1 overflow-y-auto p-4 space-y-4">

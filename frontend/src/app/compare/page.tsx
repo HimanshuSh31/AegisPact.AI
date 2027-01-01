@@ -1,12 +1,12 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import {
   Shield, GitCompare, Loader2,
   CheckCircle2, XCircle, AlertTriangle, MinusCircle, ArrowRight
 } from "lucide-react";
-import { auditsApi, type AuditJob } from "@/lib/api";
+import { auditsApi, documentsApi, type AuditJob, type Document } from "@/lib/api";
 import { SubpageHeader } from "@/components/SubpageHeader";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
@@ -45,12 +45,15 @@ export default function CompareAuditsPage() {
   const { error: toastError, success: toastSuccess } = useToast();
 
   const [auditJobs, setAuditJobs] = useState<AuditJob[]>([]);
+  const [documents, setDocuments] = useState<Document[]>([]);
   const [jobAId, setJobAId] = useState<string>("");
   const [jobBId, setJobBId] = useState<string>("");
   const [loadingJobs, setLoadingJobs] = useState<boolean>(true);
   const [comparing, setComparing] = useState<boolean>(false);
   const [downloadingPdf, setDownloadingPdf] = useState<boolean>(false);
   const [comparison, setComparison] = useState<any>(null);
+
+  const docNameMap = useMemo(() => new Map(documents.map((d) => [d.id, d.name])), [documents]);
 
   useEffect(() => {
     if (!authLoading && !isAuthenticated) router.push("/login");
@@ -61,9 +64,13 @@ export default function CompareAuditsPage() {
     const fetchJobs = async () => {
       if (!isAuthenticated) return;
       try {
-        const list = await auditsApi.list();
+        const [list, docs] = await Promise.all([
+          auditsApi.listAll(),
+          documentsApi.listAll().catch(() => [] as Document[]),
+        ]);
         const completed = list.filter((j) => j.status === "COMPLETED");
         setAuditJobs(completed);
+        setDocuments(docs);
         if (completed.length > 1) {
           setJobAId(String(completed[0].id));
           setJobBId(String(completed[1].id));
@@ -111,7 +118,7 @@ export default function CompareAuditsPage() {
     }
   };
 
-  if (authLoading || loadingJobs) {
+  if (authLoading || !isAuthenticated || loadingJobs) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center">
         <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
@@ -143,7 +150,7 @@ export default function CompareAuditsPage() {
                 <option value="">— Choose Audit A —</option>
                 {auditJobs.map((j) => (
                   <option key={j.id} value={j.id}>
-                    Job #{j.id} — Doc #{j.document_id} ({j.score != null ? j.score.toFixed(1) : "0.0"}%)
+                    Job #{j.id} — {docNameMap.get(j.document_id) || `Doc #${j.document_id}`} ({j.score != null ? j.score.toFixed(1) : "0.0"}%)
                   </option>
                 ))}
               </select>
@@ -160,7 +167,7 @@ export default function CompareAuditsPage() {
                 <option value="">— Choose Audit B —</option>
                 {auditJobs.map((j) => (
                   <option key={j.id} value={j.id}>
-                    Job #{j.id} — Doc #{j.document_id} ({j.score != null ? j.score.toFixed(1) : "0.0"}%)
+                    Job #{j.id} — {docNameMap.get(j.document_id) || `Doc #${j.document_id}`} ({j.score != null ? j.score.toFixed(1) : "0.0"}%)
                   </option>
                 ))}
               </select>

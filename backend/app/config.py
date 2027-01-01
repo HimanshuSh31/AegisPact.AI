@@ -5,6 +5,11 @@ from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEFAULT_JWT_SECRET = "supersecretjwtkey12345!@#"
+_INSECURE_JWT_SECRETS = {
+    _DEFAULT_JWT_SECRET,
+    "change-me-dev-secret-not-for-production",
+    "change_me_to_a_random_64_char_secret",
+}
 
 
 class Settings(BaseSettings):
@@ -29,19 +34,33 @@ class Settings(BaseSettings):
     EMBED_MODEL: str = "nomic-embed-text"
     OLLAMA_TIMEOUT: float = 30.0
 
-    # Storage setting
-    UPLOAD_DIR: str = "./uploads"
+    # Pluggable LLM provider & fallback behavior
+    LLM_PROVIDER: str = "ollama"  # ollama | openai | gemini
+    OPENAI_API_KEY: Optional[str] = None
+    OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    GEMINI_API_KEY: Optional[str] = None
+    ALLOW_MOCK_LLM: bool = False
 
-    # CORS origins (comma-separated)
+    # Storage & parser safety limits
+    UPLOAD_DIR: str = "./uploads"
+    MAX_UPLOAD_MB: int = 50
+    MAX_DOCX_UNCOMPRESSED_BYTES: int = 25 * 1024 * 1024
+    MAX_DOCX_ENTRIES: int = 500
+    MAX_PDF_PAGES: int = 250
+
+    # CORS origins (comma-separated; include hosted origins explicitly in env when deploying)
     CORS_ORIGINS: str = (
-        "http://localhost:3000,http://127.0.0.1:3000,http://localhost,http://127.0.0.1,https://himanshush31.github.io"
+        "http://localhost:3000,http://127.0.0.1:3000,http://localhost,http://127.0.0.1"
+    )
+    TRUSTED_PROXY_CIDRS: str = (
+        "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
     )
 
-    # Cookie settings
+    # Cookie & transport settings
     COOKIE_SAMESITE: str = "lax"
     COOKIE_SECURE: bool = False
 
-    # Optional token for /metrics scraping
+    # Optional token for /metrics scraping (fail-closed in production when unset)
     METRICS_TOKEN: Optional[str] = None
 
     # Slack & Email notification configurations
@@ -51,6 +70,7 @@ class Settings(BaseSettings):
     SMTP_USER: Optional[str] = None
     SMTP_PASSWORD: Optional[str] = None
     SMTP_FROM: str = "alerts@aegispact.ai"
+    SMTP_REQUIRE_TLS: bool = False
 
     @model_validator(mode="after")
     def _normalize_settings(self) -> "Settings":
@@ -58,14 +78,17 @@ class Settings(BaseSettings):
             self.OLLAMA_MODEL = self.LLM_MODEL
         if self.COOKIE_SAMESITE.lower() == "none":
             self.COOKIE_SECURE = True
-        if self.ENV.lower() == "production" and self.JWT_SECRET == _DEFAULT_JWT_SECRET:
-            raise ValueError("JWT_SECRET must be set to a secure secret when ENV=production.")
+        if self.ENV.lower() == "production":
+            if self.JWT_SECRET in _INSECURE_JWT_SECRETS or len(self.JWT_SECRET) < 32:
+                raise ValueError(
+                    "JWT_SECRET must be at least 32 characters and non-default when ENV=production."
+                )
         return self
 
 
 settings = Settings()
 
-if settings.JWT_SECRET == _DEFAULT_JWT_SECRET:
+if settings.JWT_SECRET in _INSECURE_JWT_SECRETS:
     logging.getLogger("contract_auditor.config").warning(
         "Using default fallback JWT_SECRET; set JWT_SECRET in production."
     )

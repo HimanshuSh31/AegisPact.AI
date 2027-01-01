@@ -76,23 +76,36 @@ def _parse_cron_expression(
 
 def calculate_next_run(cron_expression: str) -> datetime:
     minutes, hours, doms, months, dows, dom_restricted, dow_restricted = _parse_cron_expression(cron_expression)
-    candidate = utc_now().replace(second=0, microsecond=0) + timedelta(minutes=1)
-    # Search up to 4 years ahead (covers leap year Feb 29)
-    for _ in range(1466 * 24 * 60):
-        cron_dow = (candidate.weekday() + 1) % 7
-        dom_match = candidate.day in doms
+    sorted_minutes = sorted(minutes)
+    sorted_hours = sorted(hours)
+
+    start_dt = utc_now().replace(second=0, microsecond=0) + timedelta(minutes=1)
+    start_date = start_dt.date()
+
+    # Check day-by-day across 4 years (max ~1,466 iterations instead of 2.1M minute iterations)
+    for day_offset in range(1466):
+        day = start_date + timedelta(days=day_offset)
+        if day.month not in months:
+            continue
+
+        cron_dow = (day.weekday() + 1) % 7
+        dom_match = day.day in doms
         dow_match = cron_dow in dows
         if dom_restricted and dow_restricted:
             day_ok = dom_match or dow_match
         else:
             day_ok = dom_match and dow_match
+        if not day_ok:
+            continue
 
-        if (
-            candidate.month in months
-            and day_ok
-            and candidate.hour in hours
-            and candidate.minute in minutes
-        ):
-            return candidate
-        candidate += timedelta(minutes=1)
+        min_hour = start_dt.hour if day_offset == 0 else 0
+        for h in sorted_hours:
+            if h < min_hour:
+                continue
+            min_minute = start_dt.minute if (day_offset == 0 and h == start_dt.hour) else 0
+            for m in sorted_minutes:
+                if m < min_minute:
+                    continue
+                return datetime(day.year, day.month, day.day, h, m, 0)
+
     raise ValueError(f"Could not find next occurrence for cron expression: {cron_expression}")

@@ -40,6 +40,7 @@ function buildInitialState(): DemoState {
       full_name: "Demo Legal Auditor",
       organization_id: 1,
       is_admin: true,
+      role: "ADMIN",
       is_active: true,
     },
     teamUsers: [
@@ -49,6 +50,7 @@ function buildInitialState(): DemoState {
         full_name: "Demo Legal Auditor",
         organization_id: 1,
         is_admin: true,
+        role: "ADMIN",
         is_active: true,
       },
       {
@@ -57,6 +59,7 @@ function buildInitialState(): DemoState {
         full_name: "Sarah Legal Reviewer",
         organization_id: 1,
         is_admin: false,
+        role: "AUDITOR",
         is_active: true,
       },
     ],
@@ -488,6 +491,21 @@ export const DemoStore = {
   },
 
   listDocuments: (): Document[] => [...loadState().documents],
+  getMe: (): User => ({ ...loadState().user }),
+  getDocumentPage: (id: number, pageNumber: number) => {
+    const doc = DemoStore.getDocument(id);
+    const pages = doc.parsing_result?.pages ?? [];
+    const page = pages.find((p) => p.page_number === pageNumber);
+    if (!page) {
+      throw { error: "NotFound", message: `Page ${pageNumber} not found`, status_code: 404, request_id: "demo", path: `/documents/${id}/pages/${pageNumber}` };
+    }
+    return {
+      document_id: doc.id,
+      document_name: doc.name,
+      total_pages: pages.length,
+      page: { ...page, layout_elements: [] },
+    };
+  },
   getDocument: (id: number): Document => {
     const st = loadState();
     const doc = st.documents.find((d) => d.id === id);
@@ -652,14 +670,36 @@ export const DemoStore = {
     const findings = st.findingsByJob[jobId] ?? [];
     const target = findings.find((f) => f.id === findingId);
     if (!target) throw { error: "NotFound", message: "Finding not found", status_code: 404, request_id: "demo", path: `/audits/${jobId}/findings/${findingId}/override` };
+    const prevStatus = target.verdict;
+    const prevExplanation = target.overridden_explanation || target.explanation;
     target.verdict = status as AuditFinding["verdict"];
     target.is_overridden = true;
     target.overridden_status = status;
     target.overridden_explanation = explanation;
+    const historyMap = ((st as any).overrideHistoryByJob ??= {}) as Record<number, any[]>;
+    historyMap[jobId] = [
+      {
+        id: ++st.nextId,
+        audit_job_id: jobId,
+        finding_id: findingId,
+        actor_id: st.user.id,
+        actor_email: st.user.email,
+        previous_status: prevStatus,
+        new_status: status,
+        previous_explanation: prevExplanation,
+        new_explanation: explanation,
+        created_at: new Date().toISOString(),
+      },
+      ...(historyMap[jobId] ?? []),
+    ];
     const job = st.jobs.find((j) => j.id === jobId);
     if (job) job.score = computeScore(findings);
     saveState(st);
     return { ...target };
+  },
+  getOverrideHistory: (jobId: number) => {
+    const st = loadState() as any;
+    return [...((st.overrideHistoryByJob ?? {})[jobId] ?? [])];
   },
 
   compareAudits: (jobAId: number, jobBId: number) => {
@@ -819,7 +859,7 @@ export const DemoStore = {
     return [...st.teamUsers];
   },
 
-  createUser: (data: { email: string; password: string; full_name: string; is_admin: boolean }): User => {
+  createUser: (data: { email: string; password: string; full_name: string; is_admin: boolean; role?: "ADMIN" | "AUDITOR" | "VIEWER" }): User => {
     const st = loadState();
     const list = DemoStore.listUsers();
     const cleanEmail = data.email.trim().toLowerCase();
@@ -832,12 +872,14 @@ export const DemoStore = {
     if (list.some((u) => u.email.toLowerCase() === cleanEmail)) {
       throw { error: "BadRequest", message: "Email already registered", status_code: 400, request_id: "demo", path: "/users" };
     }
+    const role = data.is_admin ? "ADMIN" : data.role || "AUDITOR";
     const member: User = {
       id: ++st.nextId,
       email: cleanEmail,
       full_name: data.full_name.trim(),
       organization_id: st.user.organization_id,
-      is_admin: data.is_admin,
+      is_admin: role === "ADMIN",
+      role,
       is_active: true,
     };
     st.teamUsers = [...list, member];
@@ -845,7 +887,7 @@ export const DemoStore = {
     return member;
   },
 
-  updateUser: (id: number, data: { is_active?: boolean; is_admin?: boolean }): User => {
+  updateUser: (id: number, data: { is_active?: boolean; is_admin?: boolean; role?: "ADMIN" | "AUDITOR" | "VIEWER" }): User => {
     const st = loadState();
     const list = DemoStore.listUsers();
     const idx = list.findIndex((u) => u.id === id);
@@ -856,14 +898,16 @@ export const DemoStore = {
       if (data.is_active === false) {
         throw { error: "BadRequest", message: "Admins cannot deactivate their own account.", status_code: 400, request_id: "demo", path: `/users/${id}` };
       }
-      if (data.is_admin === false) {
+      if (data.is_admin === false || (data.role && data.role !== "ADMIN")) {
         throw { error: "BadRequest", message: "Admins cannot remove their own administrator role.", status_code: 400, request_id: "demo", path: `/users/${id}` };
       }
     }
+    const nextRole = data.role ?? (data.is_admin !== undefined ? (data.is_admin ? "ADMIN" : "AUDITOR") : list[idx].role || (list[idx].is_admin ? "ADMIN" : "AUDITOR"));
     const updated: User = {
       ...list[idx],
       ...(data.is_active !== undefined ? { is_active: data.is_active } : {}),
-      ...(data.is_admin !== undefined ? { is_admin: data.is_admin } : {}),
+      role: nextRole,
+      is_admin: nextRole === "ADMIN",
     };
     list[idx] = updated;
     st.teamUsers = list;

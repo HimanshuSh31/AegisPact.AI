@@ -7,7 +7,7 @@
 ### Automated Multi-Modal Contract & Compliance Auditor
 
 [![CI](https://github.com/HimanshuSh31/AegisPact.AI/actions/workflows/test.yml/badge.svg)](https://github.com/HimanshuSh31/AegisPact.AI/actions/workflows/test.yml)
-[![Python](https://img.shields.io/badge/Python-3.11-3776ab?logo=python&logoColor=white)](https://python.org)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab?logo=python&logoColor=white)](https://python.org)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.110.0-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
 [![Next.js](https://img.shields.io/badge/Next.js-14-black?logo=nextdotjs&logoColor=white)](https://nextjs.org)
 [![Deploy Pages](https://github.com/HimanshuSh31/AegisPact.AI/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/HimanshuSh31/AegisPact.AI/actions/workflows/deploy-pages.yml)
@@ -22,67 +22,66 @@
 
 | Layer | Feature |
 |---|---|
-| 📄 **Document Ingestion** | Drag-and-drop upload · PDF/DOCX/TXT parsing · Visual layout extraction |
+| 📄 **Document Ingestion** | Drag-and-drop / keyboard-accessible upload · PDF/DOCX/TXT parsing · Chunked decompression bomb guards & visual layout extraction |
 | 🔍 **Hybrid RAG Engine** | Dense embedding search + BM25 sparse retrieval fused via Reciprocal Rank Fusion |
-| 🤖 **LLM Compliance Audit** | Structured schema prompting via Ollama (Llama3/Mistral) with citation + page tracking |
+| 🤖 **Pluggable LLM Audits** | Structured JSON compliance auditing across **Ollama**, **OpenAI**, and **Gemini** (`x-goog-api-key` auth) with citation + page tracking |
 | 📊 **MLOps Ragas Metrics** | Faithfulness · Answer Relevance · Context Recall scorecards per audit job |
-| ⚡ **Real-time Streaming** | SSE progress stream + WebSocket live updates for background Celery jobs |
-| 🔐 **Auth & Multi-Tenancy** | JWT OAuth2 + HttpOnly refresh cookie rotation · `jti` revocation on logout/refresh · Org isolation · Admin RBAC |
-| 🧩 **API v1 + Rate Limiting** | `/api/v1/` versioning · SlowAPI rate limits (200/min default, Redis/memory fallback) · `X-Request-ID` tracing |
-| 🖨️ **PDF Scorecard Reports** | One-click ReportLab PDF export compiling metadata, stats, MLOps metrics, and color-coded findings |
-| 🔍 **RAG Search Explorer** | Dense vector similarity retriever to search and extract verbatim citation paragraphs |
-| 💬 **Conversational RAG Chat** | Grounded chat interface enabling interactive Q&A directly with contract clauses |
+| ⚡ **Real-time Streaming** | Authenticated SSE progress streams + Redis Pub/Sub WebSocket updates via single-use `POST /auth/stream-ticket` tokens |
+| 🔐 **Auth & RBAC** | PBKDF2-SHA256 (600k rounds) · JWT + HttpOnly refresh rotation & `jti`/`token_version` revocation · Org multi-tenancy · `ADMIN` / `AUDITOR` / `VIEWER` roles |
+| 🧩 **API v1 & Edge Hardening** | `/api/v1/` versioning · SlowAPI per-IP rate limits · `TrustedProxyHeadersMiddleware` (CIDR-validated forwarding) · `X-Request-ID` tracing |
+| 🖨️ **PDF & CSV Exports** | ReportLab scorecard & comparative PDFs plus formula-safe CSV compliance log exports |
+| 🔍 **RAG Search & Page Viewer** | Dense vector similarity explorer + interactive clause-highlighted page layout viewer |
+| 💬 **Conversational RAG Chat** | Multi-turn grounded contract Q&A with mobile citations drawer and verbatim page references |
 | 📄 **OCR Scanned Fallback** | Automated OCR layout extraction using `pytesseract` to parse scanned images and signed docs |
-| 🔄 **Audit Version Compare** | Side-by-side versions scorecard diff comparing compliance scores, metrics, and rule verdicts |
-| ✍️ **Verdict Overrides** | Human-in-the-loop audit overrides to update compliance scores with justification notes |
-| 🏥 **Health & Metrics** | `GET /api/v1/health` probes DB, Redis, and Qdrant (with redacted URLs) · Prometheus `GET /metrics` |
-| 📋 **Structured Logging** | JSON log lines via `structlog` with `event`, `level`, `timestamp` and context fields |
-| 🔔 **Toast Notifications** | Slide-in success/error/warning/info toasts on every user action |
-| 💀 **Skeleton Loaders** | Shimmer placeholders for stats, documents, findings, and audit headers |
-| 📱 **Mobile Responsive** | Slide-over sidebar with hamburger menu · 44px touch targets · Responsive grid |
-| 🧩 **Framework Builder** | Interactive UI to define, edit, and manage custom compliance checklists and rule severity |
-| 📅 **Audit Scheduler** | 5-field Vixie cron scheduler + aliases (`cron.py`), batch audits, and formula-safe CSV / comparative PDF exports |
-| 🚀 **CI/CD & Pages** | GitHub Actions — Backend tests, TypeScript + ESLint CI, and static GitHub Pages deploy |
-| 🐳 **Docker Stack** | Nginx reverse proxy · Flower Celery monitor · Full compose orchestration |
+| 🔄 **Audit Version Compare** | Side-by-side scorecard diff comparing compliance scores, Ragas metrics, and rule verdicts |
+| ✍️ **Overrides & Audit Trail** | Human-in-the-loop verdict overrides recorded in immutable `OverrideAuditLog` history |
+| 🏥 **Probes, Metrics & Migrations** | `GET /api/v1/health/live`, `/ready`, `/health` · Prometheus `GET /metrics` · Alembic migrations |
+| 📋 **Structured Logging** | JSON log lines via `structlog` with scrubbed upstream secrets, `request_id`, `event`, and `level` |
+| 🔔 **Accessible Modals & UI** | Focus-trapped dialogs (`useDialogFocus`), confirmation modals, toast alerts, and skeleton loaders |
+| 📱 **Mobile Responsive** | Slide-over sidebar & compact mobile navigation drawer · 44px touch targets · Responsive grids |
+| 🧩 **Framework Builder** | Admin UI to define, edit, and manage custom compliance checklists and rule severity |
+| 📅 **Audit Scheduler** | 5-field Vixie cron scheduler + aliases (`cron.py`) and parallel batch audits |
+| 🚀 **CI/CD & Pages** | GitHub Actions — Backend SQLite + PostgreSQL CI, Compose checks, Vitest + ESLint, and GitHub Pages |
+| 🐳 **Dev & Prod Docker Stacks** | Nginx gateway (rate limiting + optional TLS in `docker-compose.prod.yml`) · Flower monitor |
 
 ---
 
 ## 🏛️ Architecture
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                    Nginx Reverse Proxy (:80)             │
-│              /api/ → FastAPI   /  → Next.js              │
-└────────────────────┬────────────────────────────────────┘
-                     │
-        ┌────────────┴──────────────┐
-        ▼                           ▼
-┌──────────────┐           ┌──────────────────┐
-│  Next.js 14  │           │   FastAPI /api/v1 │
-│  Dashboard   │◄──SSE/WS──│   + SlowAPI RL   │
-│  :3000       │           │   :8000          │
-└──────────────┘           └────────┬─────────┘
-                                    │
-              ┌─────────────────────┼──────────────────┐
-              ▼                     ▼                   ▼
-      ┌──────────────┐    ┌──────────────────┐  ┌────────────┐
-      │  PostgreSQL  │    │  Celery Workers  │  │   Qdrant   │
-      │  (SQLModel)  │    │  + Redis Broker  │  │  VectorDB  │
-      └──────────────┘    └──────────────────┘  └────────────┘
-                                    │
-                        ┌───────────┴───────────┐
-                        ▼                       ▼
-               ┌──────────────┐       ┌──────────────────┐
-               │  Stage A:    │       │  Stage B:        │
-               │  Layout      │──────►│  Hybrid RAG +    │
-               │  Parser      │       │  LLM Auditor     │
-               └──────────────┘       └────────┬─────────┘
-                                               │
-                                      ┌────────▼─────────┐
-                                      │  Stage C:        │
-                                      │  Ragas MLOps     │
-                                      │  Evaluator       │
-                                      └──────────────────┘
+┌──────────────────────────────────────────────────────────┐
+│            Nginx Reverse Proxy (:80 / :443 TLS)          │
+│      limit_req_zone  ·  /api/ & /ws/ → FastAPI  ·  / → UI│
+└───────────────────────────┬──────────────────────────────┘
+                            │
+        ┌───────────────────┴───────────────────┐
+        ▼                                       ▼
+┌──────────────┐                      ┌──────────────────────┐
+│  Next.js 14  │                      │   FastAPI /api/v1    │
+│  Dashboard   │◄──SSE / WS (ticket)──│ + TrustedProxy CIDR  │
+│  :3000       │                      │ + SlowAPI (:8000)    │
+└──────────────┘                      └──────────┬───────────┘
+                                                 │
+              ┌────────────────────────┬─────────┴──────────┐
+              ▼                        ▼                    ▼
+      ┌──────────────┐        ┌──────────────────┐  ┌────────────┐
+      │  PostgreSQL  │        │  Celery Workers  │  │   Qdrant   │
+      │  + Alembic   │        │  + Redis Broker  │  │  VectorDB  │
+      └──────────────┘        └────────┬─────────┘  └────────────┘
+                                       │
+                        ┌──────────────┴──────────────┐
+                        ▼                             ▼
+               ┌──────────────┐              ┌──────────────────┐
+               │  Stage A:    │              │  Stage B:        │
+               │  Layout      │─────────────►│  Hybrid RAG +    │
+               │  Parser      │              │  LLM Auditor     │
+               └──────────────┘              └────────┬─────────┘
+                                                      │
+                                             ┌────────▼─────────┐
+                                             │  Stage C:        │
+                                             │  Ragas MLOps     │
+                                             │  Evaluator       │
+                                             └──────────────────┘
 ```
 
 ---
@@ -90,16 +89,16 @@
 ## 🚀 Key Pipelines
 
 ### 📋 Stage A — Multi-Modal Layout Parsing (`parser.py`)
-- Extracts reading-order text paragraphs, headers, and visual bounding-box coordinates
-- Isolates tabular data and transforms it into Markdown grid structures for optimized LLM context injection
-- Supports PDF (`pdfplumber` with `pytesseract` OCR fallback), DOCX (OOXML paragraph + table extraction), and plain text (`.txt`)
+- Extracts reading-order text paragraphs, headers, and visual bounding-box coordinates (`MAX_PDF_PAGES` bounded)
+- Isolates tabular data and converts tables into Markdown grid format for LLM ingestion
+- Supports PDF (`pdfplumber` with `pytesseract` OCR fallback), DOCX (streaming `64 KB` OOXML decompression capped by `MAX_DOCX_UNCOMPRESSED_BYTES` / `MAX_DOCX_ENTRIES` using `defusedxml`), and plain text (`.txt`)
 
 ### 🔍 Stage B — Hybrid RAG & Verification Engine (`rag_engine.py`)
 - **Semantic Chunker:** Dynamic semantic windowing (`_split_sentences`) preserving legal abbreviations and decimals so clauses stay intact
-- **Dense Search:** Ollama embeddings (`nomic-embed-text`) indexed in Qdrant, with a deterministic token-hashed 384-dim unit vector and bounded 100-doc LRU cache fallback when offline
+- **Dense Search:** Ollama embeddings (`nomic-embed-text`) indexed in Qdrant, with deterministic token-hashed 384-dim unit vectors and bounded LRU caching when offline
 - **Sparse Search:** Self-contained BM25 term retriever for exact legal clause cross-references
 - **Hybrid Routing:** Merges Dense + Sparse retrievers on `(page_number, text)` keys via **Reciprocal Rank Fusion (RRF)**
-- **LLM Auditor:** Constrained `<contract_context>` prompting via Ollama (Llama3/Mistral) with Pydantic verdict normalization (`COMPLIANT`, `NON_COMPLIANT`, `WARNING`, `NOT_APPLICABLE`), citation/page tracking, and deterministic keyword fallback when Ollama is offline
+- **LLM Auditor:** Constrained `<contract_context>` prompting across Ollama, OpenAI, or Gemini (`x-goog-api-key` header auth) with Pydantic verdict normalization (`COMPLIANT`, `NON_COMPLIANT`, `WARNING`, `NOT_APPLICABLE`), log/error secret scrubbing, citation + page tracking, and explicit `ALLOW_MOCK_LLM` deterministic fallback mode
 
 ### 📊 Stage C — MLOps Quality Evaluation (`evaluator.py`)
 Runs post-audit scoring with **Ragas** (`datasets`) when available, and deterministic lexical overlap scoring (`eval_mode: "fallback"`) when LLM evaluators are offline:
@@ -112,75 +111,66 @@ Runs post-audit scoring with **Ragas** (`datasets`) when available, and determin
 
 ---
 
-## 🖥️ Dashboard Pages
+## 🖥️ Dashboard Pages & RBAC
 
-### Compliance Workspace (Dashboard)
-- Stat cards with skeleton loaders showing Contracts Ingested, Active Jobs, Completed Audits, Avg Score
-- Drag-and-drop document uploader with live progress bar
-- Search & status filters across the Audit Jobs Queue and Legal Contracts repository, plus a Parsed Contract Manifest modal viewer and Document/Audit Retry & Delete actions
-- Compliance Score Trend SVG chart & per-job breakdowns inside the Ragas Monitor tab
-- Audit trigger panel — select document + framework → dispatch to Celery
-- Real-time SSE progress stream showing live pipeline steps
+Role permissions enforced across both FastAPI dependencies and frontend UI views:
+- **`ADMIN`:** Full organization control — team/role management, framework creation/editing/deletion, schedule mutations, document/audit deletion, plus all Auditor capabilities
+- **`AUDITOR`:** Upload contracts, dispatch/batch/retry compliance audits, submit finding verdict overrides, view scorecards, search, chat, and export reports
+- **`VIEWER`:** Read-only access to dashboards, contracts, audit scorecards, override history, comparisons, search, chat, and self-service password updates (write/admin controls are hidden in UI and return `403` from the API)
+
+### Compliance Workspace (`/`)
+- Stat cards with skeleton loaders for Contracts Ingested, Active Jobs, Completed Audits, and Average Score
+- Keyboard-accessible drag-and-drop uploader (`DropZone`) & multi-contract batch audit trigger (Auditor/Admin only)
+- Search & status filters across the Audit Jobs Queue and Contracts repository, plus focus-trapped Parsed Manifest viewer modal and Retry/Delete controls
+- Interactive Compliance Score Trend SVG chart & Ragas quality summaries
 
 ### Audit Findings Detail (`/audit?id=[id]`)
 - **Score ring** — animated SVG compliance percentage with colour coding (green ≥80%, amber ≥50%, red <50%)
 - **Per-verdict tiles** — Compliant / Non-Compliant / Warning / N/A counts
 - **Ragas quality bars** — Faithfulness, Answer Relevance, Context Recall
-- **Expandable finding cards** — each card shows the cited contract clause, human override controls, and AI reasoning
-- **Download PDF** — one-click action to download styled ReportLab scorecards
-- **Filter tabs** — filter by verdict type
+- **Expandable finding cards** — cited clause, interactive Highlight on Page viewer modal, human override controls (`Auditor`/`Admin`), and persisted override audit trail
+- **Download PDF** — one-click ReportLab scorecard export
 
-### Conversational RAG Chat (`/chat`)
-- Interactive multi-turn Q&A workspace grounded in indexed contract chunks with source page citations
-
-### Custom Frameworks Builder (`/frameworks-builder`)
-- Create, edit, and manage compliance frameworks and checklist rules directly in the browser
-
-### Audit Scheduler & Exports (`/scheduler`)
-- Configure recurring audit cron schedules, inspect active jobs, and trigger batch CSV/PDF exports
-
-### RAG Citations Explorer (`/search`)
-- Live vector search console to match semantic legal queries against parsed contract nodes
-- Dynamic relevance percentage metrics showing cosine similarity confidence
-- Source page references to instantly review original text bounds
-
-### Audit Version Comparison (`/compare`)
-- Select two historical audit runs side-by-side
-- Full diffing analysis comparing compliance score differences, Ragas quality metrics, and rule verdict changes
-- Verdict change indicators ("Improved!" / "Verdict Changed") highlighting redline revisions
-
-### Team & Access Management (`/team`)
-- Organization administrators can onboard reviewers or co-admins and toggle user active/role states in real time
-- Self-service **Account Security** password update form for all signed-in users
-
-### Login / Register
-- Glassmorphic auth page with animated shield logo
-- Tab-based Login / Register toggle
+### Additional Workspaces
+- **Conversational RAG Chat (`/chat`):** Full-viewport split workspace with document switcher and mobile-friendly citations drawer
+- **Custom Frameworks Builder (`/frameworks-builder`):** Admin rule checklist editor with `ConfirmDialog` deletion confirmation and non-admin read-only banner
+- **Audit Scheduler & Exports (`/scheduler`):** Recurring cron audit manager, status toggles, and CSV / PDF exports
+- **RAG Citations Explorer (`/search`):** Dense similarity search console with relevance scoring and page citations
+- **Audit Version Comparison (`/compare`):** Side-by-side historical run selector (with document names), score deltas, and rule diff PDF export
+- **Team & Access Management (`/team`):** Admin organization roster + role/status manager alongside self-service password change
+- **Login / Register (`/login`):** Glassmorphic auth view + zero-backend **Interactive Demo Mode** switcher
 
 ---
 
 ## 🛠️ Installation & Setup
 
-### Option 1: Docker (Full Stack)
+### Option 1: Docker (Dev & Production Stacks)
 
 ```bash
 # Clone the repo
 git clone https://github.com/HimanshuSh31/AegisPact.AI.git
 cd AegisPact.AI
 
-# Boot the full stack (Postgres + Redis + Qdrant + API + Celery Worker + Frontend + Flower + Nginx)
+# Development stack (Postgres + Redis + Qdrant + API + Celery Worker + Frontend + Flower + Nginx)
 docker compose up --build -d
+
+# Production hardened stack (TLS :443, internal-only DB/Redis/Qdrant ports, fail-closed secrets)
+export POSTGRES_PASSWORD="strong_postgres_password"
+export JWT_SECRET="replace_with_at_least_32_random_characters_secret"
+export METRICS_TOKEN="strong_metrics_bearer_token"
+export CORS_ORIGINS="https://your-domain.example"
+export FLOWER_BASIC_AUTH="admin:strong_flower_password"
+export TLS_CERT_DIR="./certs"   # contains fullchain.pem + privkey.pem
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
 ```
 
-> **Production Note:** Override `JWT_SECRET` in your environment (or root `.env`) before deploying containers, and set `ENV=production` to enforce startup rejection of default fallback secrets.
-
-| Service | URL | Notes |
+| Service | Dev URL | Notes |
 |---|---|---|
-| Nginx Gateway | http://localhost | Routes `/` → Frontend and `/api/`, `/docs`, `/redoc`, `/openapi.json`, `/ws/`, `/api/v1/ws/` → API (`55M` upload body limit) |
+| Nginx Gateway | http://localhost | Routes `/` → Frontend and `/api/`, `/docs`, `/redoc`, `/openapi.json`, `/ws/`, `/api/v1/ws/` → API (`55M` upload limit + `limit_req` zones) |
 | Dashboard (Next.js) | http://localhost:3000 | Prefix-free static export (`NEXT_PUBLIC_BASE_PATH=""`) served via Nginx |
-| API + Swagger Docs | http://localhost:8000/docs | Direct FastAPI endpoints & `http://localhost:8000/metrics` |
-| Qdrant Vector DB | http://localhost:6333/dashboard | Vector store REST API & Web UI |
-| Flower (Celery Monitor) | http://localhost:5555 | Protected via `FLOWER_BASIC_AUTH` (default `admin:aegispact2024`) |
+| API + Swagger Docs | http://localhost:8000/docs | FastAPI REST + SSE/WS endpoints & `GET /metrics` |
+| Qdrant Vector DB | http://localhost:6333/dashboard | Vector store REST API & Web UI (internal-only in prod compose) |
+| Flower (Celery Monitor) | http://localhost:5555 | Protected via `FLOWER_BASIC_AUTH` (internal-only in prod compose) |
 
 ### Option 2: Local Dev (No Docker)
 
@@ -196,6 +186,9 @@ pip install -r requirements.txt
 
 # Copy and configure environment
 cp .env.example .env
+
+# Initialize database schema migrations
+alembic upgrade head
 
 # PowerShell: launch API (SQLite + eager Celery)
 $env:DATABASE_URL="sqlite+aiosqlite:///./contract_auditor.db"
@@ -213,7 +206,7 @@ python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 cd frontend
 npm install --legacy-peer-deps
 
-# Run locally in development mode (http://localhost:3000)
+# Development server (http://localhost:3000)
 npm run dev
 
 # Prefix-free local static export (outputs to frontend/out)
@@ -225,70 +218,72 @@ npm run dev
 
 ## 🌐 GitHub Pages Deployment
 
-The frontend dashboard is live on GitHub Pages at **https://himanshush31.github.io/AegisPact.AI/** and automatically deploys on every push modifying `frontend/**` or `deploy-pages.yml`:
-- **Interactive Demo Mode:** Click **"Explore Interactive Demo (No Backend Required)"** on `/login` to explore sample contracts, compliance scorecards, interactive overrides, version comparisons, RAG search, conversational chat, policy builder, and CSV/PDF exports directly in the browser when no backend API is running.
-- **Routing:** Uses client-side query string parameters (`/audit?id=[id]`) instead of dynamic path parameters to support static HTML hosting.
-- **Base Prefix:** Production builds automatically prepend the `/AegisPact.AI` repository name prefix with `trailingSlash: true` (via `next.config.mjs`) and emit `.nojekyll` so `_next/static` assets and RSC prefetches serve cleanly on GitHub Pages, while local dev and Docker builds (`NEXT_PUBLIC_BASE_PATH=""`) remain prefix-free at `/`.
-- **Workflow:** Deploys natively via `.github/workflows/deploy-pages.yml` (`actions/upload-pages-artifact@v5` + `actions/deploy-pages@v5`).
+The static frontend dashboard deploys automatically via [`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml) to **https://himanshush31.github.io/AegisPact.AI/**:
+- **Interactive Demo Mode:** Click **"Explore Interactive Demo (No Backend Required)"** on `/login` to explore simulated contracts, compliance scorecards, interactive verdict overrides, comparisons, RAG search, contract chat, framework builder, and CSV/PDF exports directly in the browser without a backend server.
+- **Static Routing & Base Path:** Uses query parameters (`/audit?id=[id]`), `trailingSlash: true`, `/AegisPact.AI` production base path in `next.config.mjs`, and `public/.nojekyll`.
 
 ---
 
 ## 🔌 API Reference
 
-All endpoints are versioned under `/api/v1/`. Interactive docs at **http://localhost:8000/docs**.
+All API endpoints are versioned under `/api/v1/`. Interactive OpenAPI docs are served at `http://localhost:8000/docs`.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `POST` | `/api/v1/auth/register` | Register user & organization |
-| `POST` | `/api/v1/auth/token` | Login and obtain JWT access token (sets HttpOnly refresh cookie) |
-| `POST` | `/api/v1/auth/refresh` | Rotate and issue new access/refresh tokens using HttpOnly cookie |
-| `POST` | `/api/v1/auth/logout` | Logout user and clear HttpOnly refresh cookie |
-| `POST` | `/api/v1/auth/change-password` | Update password, increment `token_version` to invalidate prior sessions, and rotate tokens |
+| `POST` | `/api/v1/auth/register` | Register user & organization (`ADMIN`) |
+| `POST` | `/api/v1/auth/token` | Login and obtain JWT access token + HttpOnly refresh cookie |
+| `GET` | `/api/v1/auth/me` | Return authenticated user profile & role |
+| `POST` | `/api/v1/auth/refresh` | Rotate access/refresh tokens using HttpOnly cookie |
+| `POST` | `/api/v1/auth/logout` | Revoke tokens and clear HttpOnly refresh cookie |
+| `POST` | `/api/v1/auth/change-password` | Update password, bump `token_version`, and rotate session tokens |
+| `POST` | `/api/v1/auth/stream-ticket` | Issue short-lived single-use `?ticket=` token for SSE/WebSocket streams |
 | `GET` | `/api/v1/users` | List members in the current organization (Admin only) |
-| `POST` | `/api/v1/users` | Add a team member to the current organization (Admin only) |
-| `PATCH` | `/api/v1/users/{id}` | Activate/deactivate or update admin role for org member (Admin only) |
+| `POST` | `/api/v1/users` | Onboard a user (`ADMIN` / `AUDITOR` / `VIEWER`) in the organization (Admin only) |
+| `PATCH` | `/api/v1/users/{id}` | Toggle user active state/role with self-demotion guard (Admin only) |
 | `GET` | `/api/v1/documents` | List ingested documents (paginated) |
-| `GET` | `/api/v1/documents/{id}` | Get document metadata and parsing status |
-| `POST` | `/api/v1/documents/upload` | Upload a contract file (magic-byte validated, 50 MB limit) |
-| `DELETE` | `/api/v1/documents/{id}` | Delete an unreferenced contract document and its vector index (Admin only) |
-| `GET` | `/api/v1/documents/{id}/search` | Semantic vector cosine similarity + keyword chunk search |
-| `POST` | `/api/v1/documents/{id}/chat` | Conversational RAG Chat with message history and citations |
-| `GET` | `/api/v1/frameworks` | List compliance frameworks |
-| `POST` | `/api/v1/frameworks` | Create a new framework + rules |
-| `PUT` | `/api/v1/frameworks/{id}` | Update compliance framework metadata or checklist rules |
-| `DELETE` | `/api/v1/frameworks/{id}` | Delete compliance framework configuration |
-| `POST` | `/api/v1/audits/run` | Dispatch a single contract compliance audit job |
-| `POST` | `/api/v1/audits/{id}/retry` | Re-run a completed or failed compliance audit job |
-| `DELETE` | `/api/v1/audits/{id}` | Delete an audit job and its findings (Admin only) |
-| `POST` | `/api/v1/audits/batch` | Dispatch parallel compliance audit jobs for multiple contracts |
+| `GET` | `/api/v1/documents/{id}` | Get document metadata and parsed layout manifest |
+| `POST` | `/api/v1/documents/upload` | Upload PDF/DOCX/TXT contract (magic-byte validated, 50 MB limit; Auditor/Admin) |
+| `DELETE` | `/api/v1/documents/{id}` | Delete an unreferenced contract document and vector index (Admin only) |
+| `GET` | `/api/v1/documents/{id}/pages/{page_number}` | Retrieve structured text and tables for a parsed page |
+| `GET` | `/api/v1/documents/{id}/search` | Hybrid semantic cosine similarity chunk explorer |
+| `POST` | `/api/v1/documents/{id}/chat` | Grounded conversational RAG Chat with history and page citations |
+| `GET` | `/api/v1/frameworks` | List compliance policy frameworks |
+| `POST` | `/api/v1/frameworks` | Create custom compliance framework + rules (Admin only) |
+| `PUT` | `/api/v1/frameworks/{id}` | Update compliance framework metadata or rules (Admin only) |
+| `DELETE` | `/api/v1/frameworks/{id}` | Delete compliance framework (Admin only) |
+| `POST` | `/api/v1/audits/run` | Dispatch single contract compliance audit job (Auditor/Admin) |
+| `POST` | `/api/v1/audits/batch` | Dispatch parallel batch compliance audit jobs (Auditor/Admin) |
+| `POST` | `/api/v1/audits/{id}/retry` | Retry a completed or failed audit job cleanly (Auditor/Admin) |
+| `DELETE` | `/api/v1/audits/{id}` | Cascade-delete an audit job, override logs, and findings (Admin only) |
 | `GET` | `/api/v1/audits` | List historical compliance audit jobs |
 | `GET` | `/api/v1/audits/compare` | Compare two audit jobs side-by-side |
-| `GET` | `/api/v1/audits/compare/pdf` | Download side-by-side comparative PDF audit report |
-| `GET` | `/api/v1/audits/export` | Export all completed compliance logs as a CSV file |
+| `GET` | `/api/v1/audits/compare/pdf` | Download comparative ReportLab PDF scorecard |
+| `GET` | `/api/v1/audits/export` | Export completed compliance findings as formula-safe CSV |
 | `GET` | `/api/v1/audits/{id}` | Get audit job status + score |
 | `GET` | `/api/v1/audits/{id}/findings` | Get per-rule findings |
-| `GET` | `/api/v1/audits/{id}/pdf` | Download ReportLab styled PDF report scorecard |
-| `POST` | `/api/v1/audits/{id}/findings/{finding_id}/override` | Submit a human verdict override justification |
-| `GET` | `/api/v1/audits/{id}/stream` | Authenticated SSE real-time progress stream (`Authorization: Bearer` or `?token=`) |
-| `WS` | `/api/v1/ws/audit/{job_id}` | Authenticated WebSocket live updates (`?token=` or `Authorization: Bearer`) |
-| `POST` | `/api/v1/schedules` | Create recurring contract compliance audit cron schedule |
+| `GET` | `/api/v1/audits/{id}/override-history` | Fetch immutable `OverrideAuditLog` audit trail for a job |
+| `GET` | `/api/v1/audits/{id}/pdf` | Download ReportLab styled PDF compliance scorecard |
+| `POST` | `/api/v1/audits/{id}/findings/{finding_id}/override` | Submit a human verdict override justification (Auditor/Admin) |
+| `GET` | `/api/v1/audits/{id}/stream` | Authenticated SSE real-time progress stream (`Authorization: Bearer` or `?ticket=`) |
+| `WS` | `/api/v1/ws/audit/{job_id}` | Authenticated WebSocket live updates + initial snapshot (`Authorization: Bearer` or `?ticket=`) |
+| `POST` | `/api/v1/schedules` | Create recurring contract compliance audit cron schedule (Admin only) |
 | `GET` | `/api/v1/schedules` | List active & paused recurring audit cron schedules |
-| `PATCH` | `/api/v1/schedules/{id}` | Pause, resume, or update the cron frequency of a schedule (Admin only) |
-| `DELETE` | `/api/v1/schedules/{id}` | Delete recurring audit schedule |
-| `GET` | `/api/v1/health` | Health check (DB + Redis + Qdrant probes, internal URLs redacted) |
-| `GET` | `/metrics` | Prometheus exposition scraper endpoint (optional `Bearer <METRICS_TOKEN>` auth) |
+| `PATCH` | `/api/v1/schedules/{id}` | Pause, resume, or update cron expression of a schedule (Admin only) |
+| `DELETE` | `/api/v1/schedules/{id}` | Delete recurring audit schedule (Admin only) |
+| `GET` | `/api/v1/health/live` | Fast process liveness probe |
+| `GET` | `/api/v1/health/ready` | Readiness check (DB + Redis + Qdrant probes) |
+| `GET` | `/api/v1/health` | Aggregate health probe (internal URLs redacted) |
+| `GET` | `/metrics` | Prometheus exposition endpoint (optional / prod-required `Bearer <METRICS_TOKEN>`) |
 
-**Rate Limiting:** SlowAPI default `200 req/min` per IP (Redis-backed with automatic in-memory fallback), plus stricter endpoint limits (`10/min` on auth register/login & batch audits, `20/min` on token refresh & single audit runs, `30/min` on uploads & framework creation, `60/min` on reads & health). Headers: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`.
-
-**Request Tracing:** Every response includes `X-Request-ID` for log correlation.
+**Rate Limiting:** SlowAPI default `200 req/min` per client IP (resolved safely via `TrustedProxyHeadersMiddleware`, Redis-backed with automatic in-memory fallback), plus stricter limits on auth (`10/min`–`20/min`), uploads (`30/min`), and audit dispatch (`10/min`–`20/min`). Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `X-Request-ID`.
 
 ---
 
 ## 🧪 Testing
 
-### Backend Suites
+### Backend Suites & Migrations
 
-Each integration file configures its own isolated SQLite database (or `:memory:`) before importing `app.database`, so run each file in its own `pytest` invocation from `backend/` (matching [test.yml](.github/workflows/test.yml)):
+Each integration test module configures its own isolated SQLite DB before importing `app.database`, so run each file in a separate `pytest` invocation from `backend/` (matching [`.github/workflows/test.yml`](.github/workflows/test.yml)):
 
 ```bash
 cd backend
@@ -298,6 +293,11 @@ $env:DATABASE_URL="sqlite+aiosqlite:///./test_contract_auditor.db"
 $env:CELERY_ALWAYS_EAGER="True"
 $env:JWT_SECRET="ci_test_secret_key_12345"
 
+# Verify Alembic upgrade/downgrade cycle
+alembic upgrade head
+alembic downgrade base
+alembic upgrade head
+
 pytest tests/test_security_and_unit.py -v
 pytest tests/test_integration.py -v
 pytest tests/test_advanced_features.py -v
@@ -306,22 +306,30 @@ pytest tests/test_polish.py -v
 pytest tests/test_scheduler_exports.py -v
 ```
 
-- **`test_security_and_unit.py`:** Cron parsing (`hourly`/`daily`/`weekly`, Vixie `OR` DOM/DOW, impossible-date rejection), DOCX/TXT parsing, sentence splitting/LRU eviction/validators, CSV & XML sanitization, fallback Ragas evaluator, RBAC (`is_admin`), cross-org isolation, JWT revocation on logout, magic-byte upload guards, and SSE JSON streaming.
-- **`test_integration.py`:** Core 6-step pipeline — registration, framework creation, document ingestion, Stage A mocked PDF layout parser, Stage B hybrid RAG audit, and Ragas metric assertions.
+- **`test_security_and_unit.py` (9 tests):** PBKDF2-SHA256 & legacy rehash checks, cron parsing, TXT/DOCX parsing & chunked decompression limits, RAG chunker/embeddings/validators, CSV/XML sanitization, fallback Ragas evaluator, RBAC (`ADMIN` / `AUDITOR` / `VIEWER` + self-demotion guard), `OverrideAuditLog` FK cascades on retry/delete, `TrustedProxyHeadersMiddleware` CIDR spoofing rejection, Gemini `x-goog-api-key` + error scrubbing, and Redis Pub/Sub client timeouts.
+- **`test_integration.py`:** Core 6-step E2E pipeline — registration, framework creation, document ingestion, Stage A layout parsing, Stage B hybrid RAG audit, and Ragas metric assertions.
 - **`test_advanced_features.py`:** Verdict overrides, ReportLab PDF downloads, semantic chunk search explorer, and version diff comparisons.
 - **`test_ocr_chat.py`:** Scanned document OCR text extraction fallback and grounded conversational RAG chat.
-- **`test_polish.py` & `test_scheduler_exports.py`:** Refresh cookie rotation, logout cookie clearing, batch audits, `/metrics`, framework updates, comparative PDFs, CSV export, and cron schedules.
+- **`test_polish.py` & `test_scheduler_exports.py`:** Refresh cookie rotation, logout revocation, batch audits, `/metrics`, framework updates, comparative PDFs, CSV exports, and cron schedules.
 - **`run_live_demo.py`:** End-to-end live smoke script against a running server (`http://localhost:8000`).
 
-### Frontend Checks
+### Frontend Typecheck, Lint, Unit Tests & Build
 
 ```bash
 cd frontend
 npx tsc --noEmit
 npm run lint -- --max-warnings 0
+npm test
+NEXT_PUBLIC_BASE_PATH="" npm run build
+npm run build
 ```
 
-**CI:** GitHub Actions runs all six backend `pytest` suites alongside frontend strict TypeScript compilation and zero-warning ESLint checks on pushes and PRs to `main`.
+Vitest (`npm test`) runs **18 unit/component tests across 3 suites**:
+- `src/__tests__/api-and-auth.test.tsx`: API error normalization, JWT expiry, staggered 401 token refresh deduplication, async `DemoStore` wrappers, `AuthProvider` hydration/login/Demo Mode races, and SSE termination handling.
+- `src/__tests__/components.test.tsx`: `DropZone` file validation + keyboard activation, `ConfirmDialog` Escape + focus trap/restoration, `ToastProvider`, `SubpageHeader`, and Tailwind CSS utility scanning.
+- `src/__tests__/audit-detail.test.tsx`: Fail-closed `AuditDetailClient` override permissions across `null`, `VIEWER`, and `AUDITOR` users.
+
+**CI:** GitHub Actions validates Backend SQLite & PostgreSQL 15 suites (with Alembic migrations), Docker Compose dev + prod configs and image builds, TypeScript + zero-warning ESLint checks, Vitest suites, and both Next.js static export builds on every push/PR to `main`.
 
 ---
 
@@ -330,22 +338,27 @@ npm run lint -- --max-warnings 0
 ```
 AegisPact.AI/
 ├── backend/
+│   ├── alembic/
+│   │   ├── env.py
+│   │   ├── script.py.mako
+│   │   └── versions/
+│   │       └── 0001_initial_schema.py
 │   ├── app/
-│   │   ├── main.py          # FastAPI app, routes, middleware, WS Pub/Sub relay
-│   │   ├── auth.py          # Stdlib PBKDF2-SHA256 + JWT & jti revocation
-│   │   ├── config.py        # Environment settings
+│   │   ├── main.py          # FastAPI app, /api/v1 routes, WS Pub/Sub relay
+│   │   ├── auth.py          # PBKDF2-SHA256, JWT + jti revocation, stream tickets, RBAC
+│   │   ├── config.py        # Pydantic Settings (LLM providers, limits, proxy CIDRs)
 │   │   ├── cron.py          # 5-field cron parser & next-run scheduler
-│   │   ├── database.py      # Async SQLAlchemy engine & dialect migrations
+│   │   ├── database.py      # Async SQLAlchemy engine, SQLite FK pragma & pool config
+│   │   ├── evaluator.py     # Stage C: Ragas MLOps evaluator + lexical fallback
 │   │   ├── logger.py        # Structured JSON logging (structlog)
-│   │   ├── middleware.py    # X-Request-ID tracing
+│   │   ├── middleware.py    # X-Request-ID & CIDR-aware TrustedProxyHeadersMiddleware
 │   │   ├── models.py        # SQLModel ORM + Pydantic validators
-│   │   ├── parser.py        # Stage A: Layout parser (PDF, DOCX, TXT, OCR)
+│   │   ├── parser.py        # Stage A: Layout parser (PDF, streaming DOCX, TXT, OCR)
 │   │   ├── pdf_generator.py # ReportLab PDF generator
-│   │   ├── rag_engine.py    # Stage B: Hybrid RAG engine
-│   │   ├── evaluator.py     # Stage C: Ragas MLOps evaluator
-│   │   ├── redis_pool.py    # Loop-scoped pooled async Redis helper
+│   │   ├── rag_engine.py    # Stage B: Hybrid RAG engine & secret scrubbing
+│   │   ├── redis_pool.py    # Loop-scoped pooled Redis + Pub/Sub dedicated clients
 │   │   ├── time_utils.py    # UTC datetime helpers
-│   │   └── worker.py        # Celery task definitions
+│   │   └── worker.py        # Celery task definitions & notifications
 │   ├── tests/
 │   │   ├── test_security_and_unit.py
 │   │   ├── test_integration.py
@@ -354,6 +367,7 @@ AegisPact.AI/
 │   │   ├── test_polish.py
 │   │   ├── test_scheduler_exports.py
 │   │   └── run_live_demo.py
+│   ├── alembic.ini
 │   ├── Dockerfile
 │   ├── Dockerfile.worker
 │   ├── .dockerignore
@@ -367,6 +381,7 @@ AegisPact.AI/
 │   ├── postcss.config.js
 │   ├── tailwind.config.js
 │   ├── tsconfig.json
+│   ├── vitest.config.ts
 │   ├── public/
 │   │   └── .nojekyll            # Prevents GitHub Pages Jekyll from skipping _next/
 │   └── src/
@@ -375,32 +390,45 @@ AegisPact.AI/
 │       │   ├── layout.tsx               # Root layout + ToastProvider
 │       │   ├── icon.svg                 # App favicon
 │       │   ├── globals.css              # Design tokens + animations
-│       │   ├── login/page.tsx           # Auth page
+│       │   ├── login/page.tsx           # Auth & Demo Mode page
 │       │   ├── audit/
 │       │   │   ├── page.tsx             # Query-param findings wrapper (/audit?id=...)
 │       │   │   └── AuditDetailClient.tsx
 │       │   ├── search/page.tsx          # RAG search explorer
-│       │   ├── compare/page.tsx         # Audit compare page
+│       │   ├── compare/page.tsx         # Audit version comparison page
 │       │   ├── chat/page.tsx            # Conversational RAG chat page
 │       │   ├── frameworks-builder/page.tsx # Custom framework builder
 │       │   ├── scheduler/page.tsx       # Cron audit scheduler & exports
 │       │   └── team/page.tsx            # Organization team & RBAC manager
 │       ├── components/
+│       │   ├── ConfirmDialog.tsx        # Accessible confirmation modal
+│       │   ├── DropZone.tsx             # Validated drag/keyboard contract uploader
+│       │   ├── ProgressStream.tsx       # Live SSE/WS audit job progress widget
 │       │   └── SubpageHeader.tsx        # Shared navigation header & Demo Mode banner
-│       └── lib/
-│           ├── api.ts                   # Typed API client
-│           ├── auth.ts                  # Auth hook, token store & Demo Mode toggle
-│           ├── demo.ts                  # Stateful client-side Demo Mode data & exporters
-│           ├── toast.tsx                # Toast notification system
-│           └── skeletons.tsx            # Skeleton loading components
+│       ├── lib/
+│       │   ├── api.ts                   # Typed API client & token rotation helpers
+│       │   ├── auth.ts                  # Re-export of AuthProvider & useAuth
+│       │   ├── auth-provider.tsx        # Race-safe auth state & Demo Mode controller
+│       │   ├── demo.ts                  # Stateful client-side Demo Mode data & exporters
+│       │   ├── skeletons.tsx            # Skeleton loading components
+│       │   ├── toast.tsx                # Accessible toast notification system
+│       │   └── useDialogFocus.ts        # Shared modal focus trap & focus restoration hook
+│       ├── test/
+│       │   └── setup.ts                 # Vitest DOM + localStorage setup
+│       └── __tests__/
+│           ├── api-and-auth.test.tsx
+│           ├── audit-detail.test.tsx
+│           └── components.test.tsx
 ├── nginx/
-│   └── nginx.conf
+│   ├── nginx.conf                       # Dev HTTP reverse proxy + rate limiting
+│   └── nginx.prod.conf                  # Production HTTPS/TLS reverse proxy + HSTS
 ├── .github/
 │   └── workflows/
-│       ├── test.yml                     # Backend & frontend CI pipeline
+│       ├── test.yml                     # Backend (SQLite + Postgres), Compose & Frontend CI
 │       └── deploy-pages.yml             # GitHub Pages static frontend deploy
 ├── .gitignore
 ├── docker-compose.yml
+├── docker-compose.prod.yml
 └── README.md
 ```
 
@@ -412,29 +440,40 @@ Copy `backend/.env.example` and configure:
 
 | Variable | Default | Description |
 |---|---|---|
-| `ENV` | `development` | Runtime mode (`production` rejects the default dev `JWT_SECRET` at startup) |
-| `DATABASE_URL` | PostgreSQL URL | SQLAlchemy async connection string |
-| `REDIS_URL` | `redis://localhost:6379/0` | Redis for Celery + rate limiting |
-| `CELERY_ALWAYS_EAGER` | `False` | Force inline synchronous Celery execution (`True` for local/CI) |
+| `ENV` | `development` | Runtime mode (`production` enforces non-default `JWT_SECRET` ≥32 chars at startup) |
+| `DATABASE_URL` | PostgreSQL URL | SQLAlchemy async connection string (`sqlite+aiosqlite:///...` for local/CI) |
+| `REDIS_URL` | `redis://localhost:6379/0` | Redis for Celery, stream Pub/Sub, token revocation, and rate limiting |
+| `CELERY_ALWAYS_EAGER` | `False` | Run Celery tasks inline in-process (`True` for local/CI without worker processes) |
 | `QDRANT_URL` | `http://localhost:6333` | Qdrant vector database URL |
-| `JWT_SECRET` | Dev fallback (rejected when `ENV=production`) | **Required in production.** Secret key for JWT signing |
-| `JWT_ALGORITHM` | `HS256` | Signing algorithm used for access/refresh JWTs |
+| `JWT_SECRET` | Dev fallback (rejected in `production`) | **Required in production (≥32 chars).** Signing secret for access/refresh JWTs |
+| `JWT_ALGORITHM` | `HS256` | JWT signing algorithm |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `15` | Access token lifetime in minutes (refresh cookies valid for 7 days) |
-| `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama inference server |
-| `OLLAMA_MODEL` | `llama3:8b` | Model for compliance reasoning (`LLM_MODEL` alias supported) |
+| `LLM_PROVIDER` | `ollama` | Inference backend: `ollama`, `openai`, or `gemini` |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama inference server URL |
+| `OLLAMA_MODEL` | `llama3:8b` | Model name for compliance auditing (`LLM_MODEL` alias supported) |
 | `EMBED_MODEL` | `nomic-embed-text` | Ollama embedding model for dense search |
-| `OLLAMA_TIMEOUT` | `30.0` | Timeout in seconds for Ollama LLM requests |
-| `UPLOAD_DIR` | `./uploads` | Local file storage directory (`/workspace/uploads` shared volume in Docker) |
+| `OLLAMA_TIMEOUT` | `30.0` | Request timeout in seconds for LLM API calls |
+| `OPENAI_API_KEY` | `None` | API key when `LLM_PROVIDER=openai` |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible API base URL |
+| `GEMINI_API_KEY` | `None` | API key when `LLM_PROVIDER=gemini` (sent via `x-goog-api-key` header) |
+| `ALLOW_MOCK_LLM` | `False` | Enable deterministic keyword fallback when the configured LLM provider is unreachable |
+| `UPLOAD_DIR` | `./uploads` | Contract storage path (`/workspace/uploads` shared volume in Docker) |
+| `MAX_UPLOAD_MB` | `50` | Maximum uploaded contract size in MB |
+| `MAX_DOCX_UNCOMPRESSED_BYTES` | `26214400` | Maximum streamed uncompressed DOCX XML limit (25 MB) |
+| `MAX_DOCX_ENTRIES` | `500` | Maximum ZIP entries permitted inside a `.docx` upload |
+| `MAX_PDF_PAGES` | `250` | Maximum PDF page count processed by the parser |
 | `CORS_ORIGINS` | `http://localhost:3000,...` | Comma-separated allowed CORS origins for the API |
-| `COOKIE_SAMESITE` | `lax` | Refresh cookie `SameSite` policy (`none` automatically sets `Secure`) |
-| `COOKIE_SECURE` | `False` | Whether refresh token cookies require HTTPS |
-| `METRICS_TOKEN` | `None` | Optional Bearer token required to scrape `GET /metrics` |
-| `SLACK_WEBHOOK_URL` | `None` | (Optional) URL to post scorecards to a Slack channel |
+| `TRUSTED_PROXY_CIDRS` | `127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Trusted CIDR ranges for `X-Forwarded-For` / `X-Forwarded-Proto` resolution |
+| `COOKIE_SAMESITE` | `lax` | Refresh cookie `SameSite` policy (`none` automatically enforces `Secure`) |
+| `COOKIE_SECURE` | `False` | Whether refresh token cookies require HTTPS (`true` in production override) |
+| `METRICS_TOKEN` | `None` | Bearer token for `GET /metrics` (fail-closed in production when unset) |
+| `SLACK_WEBHOOK_URL` | `None` | (Optional) Slack webhook URL for audit completion alerts |
 | `SMTP_HOST` | `None` | (Optional) Mail server host for HTML report delivery |
-| `SMTP_PORT` | `587` | Port for outgoing mail delivery |
-| `SMTP_USER` | `None` | Username for mail authentication |
-| `SMTP_PASSWORD` | `None` | Password for mail authentication |
+| `SMTP_PORT` | `587` | SMTP server port |
+| `SMTP_USER` | `None` | SMTP username |
+| `SMTP_PASSWORD` | `None` | SMTP password |
 | `SMTP_FROM` | `alerts@aegispact.ai` | Sender address for report emails |
+| `SMTP_REQUIRE_TLS` | `False` | Require TLS negotiation when sending alert emails |
 
 Frontend build-time variables (`frontend/`):
 
@@ -443,14 +482,15 @@ Frontend build-time variables (`frontend/`):
 | `NEXT_PUBLIC_API_URL` | `http://localhost:8000/api/v1` | Backend API base URL used by the dashboard client |
 | `NEXT_PUBLIC_BASE_PATH` | `""` (dev/Docker), `/AegisPact.AI` (prod) | Optional URL base path override for static exports |
 
-Docker Compose stack variables (`docker-compose.yml`):
+Docker Compose stack variables (`docker-compose.yml` & `docker-compose.prod.yml`):
 
 | Variable | Default | Description |
 |---|---|---|
-| `POSTGRES_DB` | `contract_auditor` | Postgres database name |
-| `POSTGRES_USER` | `postgres` | Postgres username |
-| `POSTGRES_PASSWORD` | `password123` | Postgres password |
-| `FLOWER_BASIC_AUTH` | `admin:aegispact2024` | Basic auth credentials for Celery Flower (`:5555`) |
+| `POSTGRES_DB` | `contract_auditor` | PostgreSQL database name |
+| `POSTGRES_USER` | `postgres` | PostgreSQL username |
+| `POSTGRES_PASSWORD` | `password123` (required in prod) | PostgreSQL password (no fallback in `docker-compose.prod.yml`) |
+| `FLOWER_BASIC_AUTH` | `admin:aegispact2024` (required in prod) | Basic auth credentials (`user:pass`) for Celery Flower (`:5555`) |
+| `TLS_CERT_DIR` | `./certs` | Directory mounted to `/etc/nginx/certs` in `docker-compose.prod.yml` |
 
 ---
 

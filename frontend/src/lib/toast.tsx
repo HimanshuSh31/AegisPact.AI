@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState, useCallback, useRef } from "react";
+import React, { createContext, useContext, useState, useCallback, useRef, useEffect } from "react";
 import { CheckCircle2, XCircle, AlertTriangle, Info, X } from "lucide-react";
 
 // ─── Types ───────────────────────────────────────────────
@@ -52,6 +52,7 @@ const BORDERS: Record<ToastType, string> = {
 function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string) => void }) {
   return (
     <div
+      role={toast.type === "error" ? "alert" : "status"}
       className={`flex items-start gap-3 rounded-xl border px-4 py-3 shadow-2xl backdrop-blur-xl
         text-sm text-slate-200 min-w-[280px] max-w-sm
         animate-in slide-in-from-right-4 fade-in duration-300
@@ -65,6 +66,8 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string)
         )}
       </div>
       <button
+        type="button"
+        aria-label="Dismiss notification"
         onClick={() => onDismiss(toast.id)}
         className="text-slate-500 hover:text-slate-300 transition-colors ml-1 shrink-0"
       >
@@ -80,8 +83,16 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const timerRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
+  useEffect(() => {
+    const timers = timerRef.current;
+    return () => {
+      Object.values(timers).forEach((t) => clearTimeout(t));
+    };
+  }, []);
+
   const dismiss = useCallback((id: string) => {
     clearTimeout(timerRef.current[id]);
+    delete timerRef.current[id];
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
@@ -103,7 +114,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     <ToastContext.Provider value={{ toast, success, error, warning, info }}>
       {children}
       {/* Toast container — fixed bottom-right */}
-      <div className="fixed bottom-6 right-6 z-[9999] flex flex-col gap-2 items-end pointer-events-none">
+      <div
+        aria-live="polite"
+        aria-atomic="false"
+        className="fixed bottom-6 right-6 z-[9999] flex flex-col gap-2 items-end pointer-events-none"
+      >
         {toasts.map((t) => (
           <div key={t.id} className="pointer-events-auto">
             <ToastItem toast={t} onDismiss={dismiss} />

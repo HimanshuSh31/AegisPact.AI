@@ -19,6 +19,31 @@ _VALID_STATUSES = {"COMPLIANT", "NON_COMPLIANT", "WARNING", "NOT_APPLICABLE"}
 _VALID_SEVERITIES = {"HIGH", "MEDIUM", "LOW", "INFO"}
 
 
+def sanitize_contract_context(text: str) -> str:
+    """Neutralize prompt delimiter tags inside untrusted contract text."""
+    return re.sub(
+        r"</?\s*contract_context\s*>",
+        "[contract_context_redacted]",
+        text or "",
+        flags=re.IGNORECASE,
+    )
+
+
+def sanitize_error_message(msg: str) -> str:
+    """Scrub URL credentials, API key query params, and bearer secrets from error strings."""
+    cleaned = str(msg or "")
+    cleaned = re.sub(r"([?&](?:key|api_key|token|access_token)=)[^&\s'\"]+", r"\1[REDACTED]", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"(Bearer\s+)[A-Za-z0-9._\-]+", r"\1[REDACTED]", cleaned, flags=re.IGNORECASE)
+    for secret in (settings.GEMINI_API_KEY, settings.OPENAI_API_KEY):
+        if secret and secret in cleaned:
+            cleaned = cleaned.replace(secret, "[REDACTED]")
+    return cleaned
+
+
+class LLMInferenceError(RuntimeError):
+    """Raised when an LLM audit call fails or returns malformed output."""
+
+
 # Define Pydantic schema for constrained LLM outputs
 class ComplianceAuditOutput(BaseModel):
     status: str = Field(description="Must be one of: COMPLIANT, NON_COMPLIANT, WARNING, NOT_APPLICABLE")
@@ -316,9 +341,27 @@ class DenseRetriever:
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 collection_name = f"doc_{document_id}"
-                await client.put(f"{self.qdrant_url}/collections/{collection_name}", json={
-                    "vectors": {"size": len(indexed_chunks[0]["vector"]), "distance": "Cosine"}
-                })
+                vector_size = len(indexed_chunks[0]["vector"])
+                existing_res = await client.get(f"{self.qdrant_url}/collections/{collection_name}")
+                recreate_collection = existing_res.status_code == 404
+                if existing_res.status_code == 200:
+                    existing_size = (
+                        existing_res.json()
+                        .get("result", {})
+                        .get("config", {})
+                        .get("params", {})
+                        .get("vectors", {})
+                        .get("size")
+                    )
+                    if existing_size is not None and int(existing_size) != vector_size:
+                        await client.delete(f"{self.qdrant_url}/collections/{collection_name}")
+                        recreate_collection = True
+                if recreate_collection:
+                    create_res = await client.put(
+                        f"{self.qdrant_url}/collections/{collection_name}",
+                        json={"vectors": {"size": vector_size, "distance": "Cosine"}},
+                    )
+                    create_res.raise_for_status()
 
                 points = []
                 for idx, item in enumerate(indexed_chunks):
@@ -327,9 +370,11 @@ class DenseRetriever:
                         "vector": item["vector"],
                         "payload": {"text": item["text"], "page_number": item["page_number"]}
                     })
-                await client.post(f"{self.qdrant_url}/collections/{collection_name}/points", json={
-                    "points": points
-                })
+                upsert_res = await client.put(
+                    f"{self.qdrant_url}/collections/{collection_name}/points",
+                    json={"points": points},
+                )
+                upsert_res.raise_for_status()
                 logger.info(f"Successfully indexed document {document_id} into Qdrant collection {collection_name}")
         except Exception as e:
             logger.warning(f"Failed to connect to Qdrant ({e}). Falling back to local in-memory mock search.")
@@ -370,15 +415,19 @@ class DenseRetriever:
                 )
                 if response.status_code == 200:
                     results = response.json().get("result", [])
-                    if results:
-                        return [(r["score"], {"text": r["payload"]["text"], "page_number": r["payload"]["page_number"]}) for r in results]
+                    return [(r["score"], {"text": r["payload"]["text"], "page_number": r["payload"]["page_number"]}) for r in results]
+                if response.status_code != 404:
+                    logger.warning(f"Qdrant search returned HTTP {response.status_code} for {collection_name}; falling back to local mock search.")
         except Exception as e:
             logger.warning(f"Qdrant search failed for {collection_name} ({e}); falling back to local mock search.")
 
-        # Fallback Mock Cosine Similarity
+        # Fallback Mock Cosine Similarity (adapt dim only when cached vectors differ)
         doc_chunks = self._mock_db.get(str(document_id), [])
         if not doc_chunks:
             return []
+        cached_dim = len(doc_chunks[0]["vector"]) if doc_chunks[0].get("vector") else len(query_vector)
+        if cached_dim != len(query_vector):
+            query_vector = self._mock_embedding(query, dim=cached_dim)
 
         def cosine_similarity(v1, v2):
             dot = sum(a*b for a, b in zip(v1, v2))
@@ -401,15 +450,22 @@ class HybridSearchEngine:
     def __init__(self, dense_retriever: DenseRetriever):
         self.dense_retriever = dense_retriever
 
-    async def retrieve(self, document_id: int, all_chunks: List[Dict[str, Any]], query: str, top_k: int = 5) -> List[Dict[str, Any]]:
+    async def retrieve(
+        self,
+        document_id: int,
+        all_chunks: List[Dict[str, Any]],
+        query: str,
+        top_k: int = 5,
+        sparse_retriever: Optional[BM25Retriever] = None,
+    ) -> List[Dict[str, Any]]:
         """
         Combines Dense and Sparse retrievers using Reciprocal Rank Fusion (RRF).
         """
-        # Initialize BM25 with current chunks
-        sparse_retriever = BM25Retriever(all_chunks)
+        # Reuse job-scoped BM25 index when provided
+        bm25 = sparse_retriever or BM25Retriever(all_chunks)
         
-        # Run retrievals in parallel
-        sparse_results = sparse_retriever.search(query, top_k=top_k * 2)
+        # Run sparse & dense retrievals
+        sparse_results = bm25.search(query, top_k=top_k * 2)
         dense_results = await self.dense_retriever.search(document_id, query, top_k=top_k * 2)
 
         # Apply Reciprocal Rank Fusion (RRF) keyed by (page_number, text)
@@ -447,9 +503,79 @@ class HybridSearchEngine:
 # 5. LLM Prompting & Constrained Validation
 # ---------------------------------------------------------
 class LLMAuditor:
-    def __init__(self, ollama_base_url: str, model_name: str):
+    def __init__(self, ollama_base_url: str, model_name: str, provider: Optional[str] = None):
         self.ollama_base_url = ollama_base_url
         self.model_name = model_name
+        self.provider = (provider or settings.LLM_PROVIDER or "ollama").lower()
+        self.last_telemetry: Dict[str, Any] = {}
+
+    @staticmethod
+    def _extract_json(raw_content: str) -> Dict[str, Any]:
+        cleaned = raw_content.strip()
+        if "```json" in cleaned:
+            cleaned = cleaned.split("```json")[1].split("```")[0].strip()
+        elif "```" in cleaned:
+            cleaned = cleaned.split("```")[1].split("```")[0].strip()
+        return json.loads(cleaned)
+
+    async def _invoke_provider(self, prompt: str) -> tuple[str, int]:
+        system_msg = "You are a precise corporate audit AI. You only communicate using strict JSON."
+        async with httpx.AsyncClient(timeout=settings.OLLAMA_TIMEOUT) as client:
+            if self.provider == "openai":
+                if not settings.OPENAI_API_KEY:
+                    raise LLMInferenceError("OPENAI_API_KEY is required when LLM_PROVIDER=openai.")
+                response = await client.post(
+                    f"{settings.OPENAI_BASE_URL.rstrip('/')}/chat/completions",
+                    headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
+                    json={
+                        "model": self.model_name,
+                        "messages": [
+                            {"role": "system", "content": system_msg},
+                            {"role": "user", "content": prompt},
+                        ],
+                        "temperature": 0.0,
+                        "response_format": {"type": "json_object"},
+                    },
+                )
+                response.raise_for_status()
+                body = response.json()
+                content = body["choices"][0]["message"]["content"]
+                tokens = int((body.get("usage") or {}).get("total_tokens", 0))
+                return content, tokens
+
+            if self.provider == "gemini":
+                if not settings.GEMINI_API_KEY:
+                    raise LLMInferenceError("GEMINI_API_KEY is required when LLM_PROVIDER=gemini.")
+                response = await client.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent",
+                    headers={"x-goog-api-key": settings.GEMINI_API_KEY},
+                    json={
+                        "systemInstruction": {"parts": [{"text": system_msg}]},
+                        "contents": [{"parts": [{"text": prompt}]}],
+                        "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
+                    },
+                )
+                response.raise_for_status()
+                body = response.json()
+                content = body["candidates"][0]["content"]["parts"][0]["text"]
+                tokens = int((body.get("usageMetadata") or {}).get("totalTokenCount", 0))
+                return content, tokens
+
+            response = await client.post(
+                f"{self.ollama_base_url}/api/generate",
+                json={
+                    "model": self.model_name,
+                    "prompt": prompt,
+                    "system": system_msg,
+                    "format": "json",
+                    "stream": False,
+                    "options": {"temperature": 0.0},
+                },
+            )
+            response.raise_for_status()
+            body = response.json()
+            tokens = int(body.get("eval_count", 0)) + int(body.get("prompt_eval_count", 0))
+            return body.get("response", ""), tokens
 
     async def audit_rule(
         self,
@@ -460,10 +586,11 @@ class LLMAuditor:
         Executes a compliance audit of a single rule against retrieved document context chunks.
         Enforces a JSON structure output matching ComplianceAuditOutput.
         """
-        # Format the retrieved context for the prompt
+        # Format and sanitize the retrieved context for the prompt
         formatted_context = ""
         for idx, chunk in enumerate(context_chunks):
-            formatted_context += f"[Context Segment {idx + 1} - Page {chunk.get('page_number')}]:\n{chunk['text']}\n\n"
+            safe_text = sanitize_contract_context(chunk.get("text", ""))
+            formatted_context += f"[Context Segment {idx + 1} - Page {chunk.get('page_number')}]:\n{safe_text}\n\n"
 
         prompt = f"""
 You are a Principal Corporate Compliance Auditor checking a contract against a specific regulatory rule.
@@ -502,42 +629,35 @@ Compliance Criteria: {rule.get('description')}
 Your response (JSON ONLY):
 """
 
+        t0 = time.monotonic()
         try:
-            async with httpx.AsyncClient(timeout=settings.OLLAMA_TIMEOUT) as client:
-                response = await client.post(
-                    f"{self.ollama_base_url}/api/generate",
-                    json={
-                        "model": self.model_name,
-                        "prompt": prompt,
-                        "system": "You are a precise corporate audit AI. You only communicate using strict JSON.",
-                        "stream": False,
-                        "options": {
-                            "temperature": 0.0 # Strict deterministic reasoning
-                        }
-                    }
-                )
-                
-                if response.status_code == 200:
-                    raw_content = response.json().get("response", "").strip()
-                    # Parse the JSON string
-                    # Basic JSON cleaner in case model wraps it in markdown blocks
-                    if "```json" in raw_content:
-                        raw_content = raw_content.split("```json")[1].split("```")[0].strip()
-                    elif "```" in raw_content:
-                        raw_content = raw_content.split("```")[1].split("```")[0].strip()
-                    
-                    data = json.loads(raw_content)
-                    return ComplianceAuditOutput(**data)
-                    
+            raw_content, tokens_used = await self._invoke_provider(prompt)
+            data = self._extract_json(raw_content)
+            self.last_telemetry = {
+                "provider": self.provider,
+                "model": self.model_name,
+                "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
+                "tokens": tokens_used,
+            }
+            return ComplianceAuditOutput(**data)
         except Exception as e:
-            logger.error(f"Error querying Ollama LLM / parsing JSON: {e}")
-
-        # Fail-safe mock response in case LLM is offline or output is invalid
-        # This keeps the worker/pipeline functional
-        return ComplianceAuditOutput(
-            status="WARNING",
-            clause_text="Mock Mode: Could not connect to local LLM worker.",
-            page_number=1,
-            explanation=f"Fail-safe warning triggered. Failed to audit rule '{rule.get('title')}' due to local model offline status.",
-            severity="MEDIUM"
-        )
+            safe_err = sanitize_error_message(str(e))
+            logger.error(f"Error querying LLM provider ({self.provider}) / parsing JSON: {safe_err}")
+            self.last_telemetry = {
+                "provider": self.provider,
+                "model": self.model_name,
+                "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
+                "tokens": 0,
+                "error": safe_err,
+            }
+            if settings.ALLOW_MOCK_LLM:
+                return ComplianceAuditOutput(
+                    status="WARNING",
+                    clause_text="Mock Mode: Could not connect to local LLM worker.",
+                    page_number=1,
+                    explanation=f"Fail-safe warning triggered. Failed to audit rule '{rule.get('title')}' due to local model offline status.",
+                    severity="MEDIUM"
+                )
+            raise LLMInferenceError(
+                f"LLM inference failed for rule '{rule.get('rule_id') or rule.get('title')}': {safe_err}"
+            ) from e

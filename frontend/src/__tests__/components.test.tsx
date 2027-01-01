@@ -1,0 +1,169 @@
+import React from "react";
+import { describe, it, expect, vi } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
+import tailwindConfig from "../../tailwind.config.js";
+import { DropZone } from "@/components/DropZone";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { SubpageHeader } from "@/components/SubpageHeader";
+import { ToastProvider, useToast } from "@/lib/toast";
+import { AuthProvider } from "@/lib/auth";
+import { Shield } from "lucide-react";
+
+vi.mock("next/link", () => ({
+  default: ({ href, children, ...props }: any) => (
+    <a href={typeof href === "string" ? href : "/"} {...props}>
+      {children}
+    </a>
+  ),
+}));
+
+function ToastTrigger() {
+  const { error } = useToast();
+  return (
+    <button type="button" onClick={() => error("Failure", "Validation error")}>
+      Trigger Error
+    </button>
+  );
+}
+
+describe("Frontend UI Components & Accessibility", () => {
+  it("DropZone validates size/type and resets file input", () => {
+    const onUpload = vi.fn();
+    const onValidationError = vi.fn();
+    render(
+      <DropZone
+        onUpload={onUpload}
+        onValidationError={onValidationError}
+        isUploading={false}
+        uploadProgress={0}
+      />
+    );
+
+    const input = screen.getByLabelText(/Upload contract file/i) as HTMLInputElement;
+    const badFile = new File(["hello"], "malware.exe", { type: "application/octet-stream" });
+    fireEvent.change(input, { target: { files: [badFile] } });
+    expect(onValidationError).toHaveBeenCalledWith("Only PDF, DOCX, and TXT contracts are supported.");
+    expect(onUpload).not.toHaveBeenCalled();
+
+    const goodFile = new File(["contract"], "msa.pdf", { type: "application/pdf" });
+    fireEvent.change(input, { target: { files: [goodFile] } });
+    expect(onUpload).toHaveBeenCalledWith(goodFile);
+    expect(input.value).toBe("");
+  });
+
+  it("ConfirmDialog closes on Escape and handles Confirm click", () => {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    render(
+      <ConfirmDialog
+        open
+        title="Delete Audit?"
+        description="Removes findings."
+        confirmLabel="Delete Audit"
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      />
+    );
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+
+    fireEvent.click(screen.getByText("Delete Audit"));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("ToastProvider announces alert and provides accessible dismiss button", () => {
+    render(
+      <ToastProvider>
+        <ToastTrigger />
+      </ToastProvider>
+    );
+
+    fireEvent.click(screen.getByText("Trigger Error"));
+    expect(screen.getByRole("alert")).toHaveTextContent("Validation error");
+    fireEvent.click(screen.getByLabelText("Dismiss notification"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("SubpageHeader toggles mobile drawer navigation", () => {
+    render(
+      <AuthProvider>
+        <ToastProvider>
+          <SubpageHeader title="Audit Scheduler" icon={<Shield className="h-4 w-4" />} currentPath="/scheduler" />
+        </ToastProvider>
+      </AuthProvider>
+    );
+
+    const toggle = screen.getByLabelText(/Open workspace tools menu/i);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(screen.getByLabelText("Mobile workspace tools")).toBeInTheDocument();
+  });
+
+  it("tailwind.config.js scans src/lib/** so Toast & Skeleton CSS classes are emitted", () => {
+    const contentGlobs = (tailwindConfig as { content?: string[] }).content ?? [];
+    expect(contentGlobs.some((glob) => glob.includes("src/lib"))).toBe(true);
+  });
+
+  it("DropZone opens file picker on Enter/Space keyboard activation", () => {
+    render(
+      <DropZone
+        onUpload={vi.fn()}
+        onValidationError={vi.fn()}
+        isUploading={false}
+        uploadProgress={0}
+      />
+    );
+
+    const dropzone = screen.getByRole("button", { name: /Dropzone for contract upload/i });
+    const input = screen.getByLabelText(/Upload contract file \(PDF, DOCX, or TXT\)/i) as HTMLInputElement;
+    const clickSpy = vi.spyOn(input, "click");
+
+    fireEvent.keyDown(dropzone, { key: "Enter" });
+    fireEvent.keyDown(dropzone, { key: " " });
+    expect(clickSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("ConfirmDialog traps focus on open and restores focus to trigger button on close", () => {
+    function DialogHarness() {
+      const [open, setOpen] = React.useState(false);
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open Dialog
+          </button>
+          <ConfirmDialog
+            open={open}
+            title="Confirm Action"
+            description="Proceed?"
+            confirmLabel="Proceed"
+            onConfirm={() => setOpen(false)}
+            onCancel={() => setOpen(false)}
+          />
+        </div>
+      );
+    }
+
+    render(<DialogHarness />);
+    const trigger = screen.getByRole("button", { name: "Open Dialog" });
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    const closeBtn = screen.getByRole("button", { name: "Close confirmation dialog" });
+    const proceedBtn = screen.getByRole("button", { name: "Proceed" });
+    proceedBtn.focus();
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(closeBtn);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger);
+  });
+});

@@ -1,9 +1,11 @@
 import os
 import logging
 import zipfile
-import xml.etree.ElementTree as ET
 from typing import Dict, Any, List, Tuple, Optional
+from defusedxml import ElementTree as ET
 import pdfplumber
+
+from app.config import settings
 
 logger = logging.getLogger("contract_auditor.parser")
 
@@ -95,9 +97,32 @@ class ContractParser:
         extracted_tables: List[Dict[str, Any]] = []
 
         with zipfile.ZipFile(file_path, "r") as zf:
-            if "word/document.xml" not in zf.namelist():
-                raise ValueError(f"Invalid DOCX archive (missing word/document.xml): {file_path}")
-            xml_bytes = zf.read("word/document.xml")
+            infos = zf.infolist()
+            if len(infos) > settings.MAX_DOCX_ENTRIES:
+                raise ValueError(
+                    f"DOCX archive exceeds safe entry limit ({len(infos)} > {settings.MAX_DOCX_ENTRIES})."
+                )
+            try:
+                doc_info = zf.getinfo("word/document.xml")
+            except KeyError as exc:
+                raise ValueError(f"Invalid DOCX archive (missing word/document.xml): {file_path}") from exc
+
+            # Stream decompressed bytes incrementally instead of trusting ZipInfo.file_size headers
+            chunks: List[bytes] = []
+            decompressed_bytes = 0
+            chunk_size = 64 * 1024
+            with zf.open(doc_info, "r") as member_stream:
+                while True:
+                    block = member_stream.read(chunk_size)
+                    if not block:
+                        break
+                    decompressed_bytes += len(block)
+                    if decompressed_bytes > settings.MAX_DOCX_UNCOMPRESSED_BYTES:
+                        raise ValueError(
+                            f"DOCX uncompressed content exceeds safe extraction limit ({settings.MAX_DOCX_UNCOMPRESSED_BYTES} bytes)."
+                        )
+                    chunks.append(block)
+            xml_bytes = b"".join(chunks)
 
         root = ET.fromstring(xml_bytes)
         body = root.find("w:body", ns)
@@ -187,6 +212,10 @@ class ContractParser:
 
         try:
             with pdfplumber.open(file_path) as pdf:
+                if len(pdf.pages) > settings.MAX_PDF_PAGES:
+                    raise ValueError(
+                        f"PDF exceeds maximum supported page count ({len(pdf.pages)} > {settings.MAX_PDF_PAGES})."
+                    )
                 for idx, page in enumerate(pdf.pages):
                     page_num = idx + 1
                     width = float(page.width)

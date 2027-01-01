@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -10,8 +10,10 @@ import {
   MessageSquare,
   GitCompare,
   Users,
+  Menu,
+  X,
 } from "lucide-react";
-import { APP_BASE_PATH, DASHBOARD_HREF, DemoStore } from "@/lib/api";
+import { APP_BASE_PATH, DemoStore } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
 
@@ -39,40 +41,87 @@ export function SubpageHeader({
   rightContent,
   onDemoReset,
 }: SubpageHeaderProps) {
-  const { isDemo, logout } = useAuth();
+  const { isDemo, user, logout } = useAuth();
   const { info: toastInfo } = useToast();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   return (
     <>
-      <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-slate-900 bg-slate-950/85 backdrop-blur-xl px-4 sm:px-6 py-3.5 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <a
-            href={DASHBOARD_HREF}
-            className="flex items-center gap-1.5 text-slate-400 hover:text-white transition-colors text-xs sm:text-sm font-medium shrink-0"
-          >
-            <ArrowLeft className="h-4 w-4" /> Dashboard
-          </a>
-          <div className="h-4 w-px bg-slate-800 shrink-0" />
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600/20 border border-indigo-900/40 shrink-0">
-              {icon}
+      <header className="sticky top-0 z-30 border-b border-slate-900 bg-slate-950/85 backdrop-blur-xl px-4 sm:px-6 py-3.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <Link
+              href="/"
+              className="flex items-center gap-1.5 text-slate-400 hover:text-white transition-colors text-xs sm:text-sm font-medium shrink-0"
+            >
+              <ArrowLeft className="h-4 w-4" /> Dashboard
+            </Link>
+            <div className="h-4 w-px bg-slate-800 shrink-0" />
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600/20 border border-indigo-900/40 shrink-0">
+                {icon}
+              </div>
+              <span className="text-sm font-semibold text-slate-200 truncate">{title}</span>
             </div>
-            <span className="text-sm font-semibold text-slate-200 truncate">{title}</span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <nav className="hidden md:flex items-center gap-1.5" aria-label="Workspace tools">
+              {NAV_ITEMS.map(({ href, label, icon: NavIcon }) => {
+                const active = currentPath === href;
+                return (
+                  <Link
+                    key={href}
+                    href={href}
+                    className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                      active
+                        ? "border-indigo-700/60 bg-indigo-950/60 text-indigo-200"
+                        : "border-slate-800/80 text-slate-400 hover:text-white hover:border-slate-700"
+                    }`}
+                  >
+                    <NavIcon className="h-3.5 w-3.5" />
+                    {label}
+                  </Link>
+                );
+              })}
+            </nav>
+            {user && !isDemo && (
+              <span
+                title={user.email}
+                className="hidden sm:inline-flex items-center rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-1 text-[11px] font-medium text-slate-300"
+              >
+                {user.full_name}
+              </span>
+            )}
+            {rightContent}
+            <button
+              type="button"
+              aria-label={mobileMenuOpen ? "Close workspace tools menu" : "Open workspace tools menu"}
+              aria-expanded={mobileMenuOpen}
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className="md:hidden inline-flex items-center justify-center rounded-lg border border-slate-800 p-1.5 text-slate-300 hover:text-white hover:border-slate-700 transition-colors"
+            >
+              {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <nav className="hidden md:flex items-center gap-1.5" aria-label="Workspace tools">
+        {mobileMenuOpen && (
+          <nav
+            aria-label="Mobile workspace tools"
+            className="md:hidden mt-3 pt-3 border-t border-slate-900 grid grid-cols-2 sm:grid-cols-3 gap-2"
+          >
             {NAV_ITEMS.map(({ href, label, icon: NavIcon }) => {
               const active = currentPath === href;
               return (
                 <Link
                   key={href}
                   href={href}
-                  className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
                     active
                       ? "border-indigo-700/60 bg-indigo-950/60 text-indigo-200"
-                      : "border-slate-800/80 text-slate-400 hover:text-white hover:border-slate-700"
+                      : "border-slate-800/80 text-slate-300 hover:text-white hover:border-slate-700"
                   }`}
                 >
                   <NavIcon className="h-3.5 w-3.5" />
@@ -81,8 +130,7 @@ export function SubpageHeader({
               );
             })}
           </nav>
-          {rightContent}
-        </div>
+        )}
       </header>
 
       {isDemo && (

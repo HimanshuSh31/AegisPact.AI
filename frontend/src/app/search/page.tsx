@@ -68,7 +68,7 @@ export default function SearchExplorerPage() {
     }
   };
 
-  if (authLoading || loadingDocs) {
+  if (authLoading || !isAuthenticated || loadingDocs) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center">
         <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
@@ -107,19 +107,20 @@ export default function SearchExplorerPage() {
 
               <div className="sm:col-span-2">
                 <label htmlFor="search-query-input" className="block text-xs font-semibold text-slate-400 mb-2">Semantic / Keyword Search Query</label>
-                <div className="relative">
+                <div className="flex items-center gap-2">
                   <input
                     id="search-query-input"
                     type="text"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder="Enter compliance rules or contract queries (e.g. data security subprocessor)..."
-                    className="w-full rounded-lg border border-slate-800 bg-slate-950/60 pl-3 pr-10 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
+                    className="flex-1 min-w-0 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2.5 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
                   />
                   <button
                     type="submit"
+                    aria-label="Run semantic search"
                     disabled={searching}
-                    className="absolute right-1.5 top-1.5 bottom-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 text-white rounded-md px-3 flex items-center justify-center transition-colors"
+                    className="shrink-0 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 text-white rounded-lg px-3.5 py-2.5 flex items-center justify-center transition-colors"
                   >
                     {searching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
                   </button>

@@ -44,6 +44,32 @@ export interface User {
   organization_id: number;
   is_admin: boolean;
   is_active?: boolean;
+  role?: "ADMIN" | "AUDITOR" | "VIEWER";
+}
+
+export interface OverrideHistoryEntry {
+  id: number;
+  audit_job_id: number;
+  finding_id: number;
+  actor_id: number;
+  actor_email: string;
+  previous_status: string;
+  new_status: string;
+  previous_explanation?: string | null;
+  new_explanation: string;
+  created_at: string;
+}
+
+export interface DocumentPageLayout {
+  document_id: number;
+  document_name: string;
+  total_pages: number;
+  page: {
+    page_number: number;
+    text: string;
+    tables?: Array<{ markdown?: string }>;
+    layout_elements?: Array<{ element_index: number; type: string; text: string; bbox?: number[] }>;
+  };
 }
 
 export interface Document {
@@ -118,7 +144,28 @@ export interface TokenResponse {
 // ─── Auth Token Helpers ───────────────────────────────────
 
 type AuthClearedListener = () => void;
+type TokenChangedListener = (token: string | null) => void;
 const authClearedListeners = new Set<AuthClearedListener>();
+const tokenChangedListeners = new Set<TokenChangedListener>();
+
+export function decodeJwtPayload(token: string): Record<string, any> | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    return JSON.parse(atob(padded));
+  } catch {
+    return null;
+  }
+}
+
+export function isTokenExpired(token: string | null, leewaySeconds = 15): boolean {
+  if (!token) return true;
+  const payload = decodeJwtPayload(token);
+  if (!payload || typeof payload.exp !== "number") return false;
+  return payload.exp * 1000 <= Date.now() + leewaySeconds * 1000;
+}
 
 export const TokenStore = {
   get: (): string | null => {
@@ -127,9 +174,11 @@ export const TokenStore = {
   },
   set: (token: string) => {
     if (typeof window !== "undefined") localStorage.setItem("aegispact_token", token);
+    tokenChangedListeners.forEach((cb) => cb(token));
   },
   clear: () => {
     if (typeof window !== "undefined") localStorage.removeItem("aegispact_token");
+    tokenChangedListeners.forEach((cb) => cb(null));
     authClearedListeners.forEach((cb) => cb());
   },
   onCleared: (cb: AuthClearedListener): (() => void) => {
@@ -138,13 +187,54 @@ export const TokenStore = {
       authClearedListeners.delete(cb);
     };
   },
+  onChanged: (cb: TokenChangedListener): (() => void) => {
+    tokenChangedListeners.add(cb);
+    return () => {
+      tokenChangedListeners.delete(cb);
+    };
+  },
 };
+
+export function normalizeApiError(raw: any, statusCode: number, statusText: string, path: string, requestId: string): APIError {
+  if (raw && Array.isArray(raw.detail) && raw.detail.length > 0) {
+    const formatted = raw.detail
+      .map((item: any) => {
+        const loc = Array.isArray(item?.loc) ? item.loc.filter((x: any) => x !== "body").join(".") : "";
+        const msg = item?.msg || JSON.stringify(item);
+        return loc ? `${loc}: ${msg}` : msg;
+      })
+      .join("; ");
+    return {
+      error: raw.error || "ValidationError",
+      message: formatted,
+      status_code: statusCode,
+      request_id: raw.request_id || requestId,
+      path: raw.path || path,
+    };
+  }
+  if (raw && typeof raw === "object") {
+    return {
+      error: raw.error || "APIError",
+      message: raw.message || (typeof raw.detail === "string" ? raw.detail : `HTTP ${statusCode} — ${statusText}`),
+      status_code: raw.status_code || statusCode,
+      request_id: raw.request_id || requestId,
+      path: raw.path || path,
+    };
+  }
+  return {
+    error: "NetworkError",
+    message: `HTTP ${statusCode} — ${statusText}`,
+    status_code: statusCode,
+    request_id: requestId,
+    path,
+  };
+}
 
 // ─── Core Fetch Wrapper ───────────────────────────────────
 
 let refreshPromise: Promise<string | null> | null = null;
 
-async function getRefreshedAccessToken(): Promise<string | null> {
+export async function tryRefreshAccessToken(): Promise<string | null> {
   if (!refreshPromise) {
     refreshPromise = (async () => {
       try {
@@ -171,17 +261,26 @@ async function getRefreshedAccessToken(): Promise<string | null> {
   return refreshPromise;
 }
 
+export async function resolveRefreshedToken(sentToken: string | null): Promise<string | null> {
+  const current = TokenStore.get();
+  if (current && current !== sentToken) {
+    return current;
+  }
+  return tryRefreshAccessToken();
+}
+
 async function apiFetch<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const token = TokenStore.get();
   const headers: Record<string, string> = {
     ...(options.headers as Record<string, string>),
   };
+  const explicitAuth = headers["Authorization"] || headers["authorization"];
+  const sentToken = explicitAuth ? null : TokenStore.get();
 
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
+  if (!explicitAuth && sentToken) {
+    headers["Authorization"] = `Bearer ${sentToken}`;
   }
 
   if (!(options.body instanceof FormData)) {
@@ -196,8 +295,8 @@ async function apiFetch<T>(
 
   let res = await fetch(`${API_BASE}${path}`, requestOptions);
 
-  if (res.status === 401 && path !== "/auth/refresh") {
-    const newToken = await getRefreshedAccessToken();
+  if (res.status === 401 && path !== "/auth/refresh" && !explicitAuth) {
+    const newToken = await resolveRefreshedToken(sentToken);
     if (newToken) {
       headers["Authorization"] = `Bearer ${newToken}`;
       res = await fetch(`${API_BASE}${path}`, {
@@ -208,19 +307,14 @@ async function apiFetch<T>(
   }
 
   if (!res.ok) {
-    let errorBody: APIError;
+    const reqId = res.headers.get("X-Request-ID") || "unknown";
+    let parsed: any = null;
     try {
-      errorBody = await res.json();
+      parsed = await res.json();
     } catch {
-      errorBody = {
-        error: "NetworkError",
-        message: `HTTP ${res.status} — ${res.statusText}`,
-        status_code: res.status,
-        request_id: res.headers.get("X-Request-ID") || "unknown",
-        path,
-      };
+      parsed = null;
     }
-    throw errorBody;
+    throw normalizeApiError(parsed, res.status, res.statusText, path, reqId);
   }
 
   if (res.status === 204) return undefined as T;
@@ -228,10 +322,10 @@ async function apiFetch<T>(
 }
 
 async function apiDownload(path: string, filename: string): Promise<void> {
-  const token = TokenStore.get();
+  const sentToken = TokenStore.get();
   const headers: Record<string, string> = {};
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
+  if (sentToken) {
+    headers["Authorization"] = `Bearer ${sentToken}`;
   }
 
   let res = await fetch(`${API_BASE}${path}`, {
@@ -241,7 +335,7 @@ async function apiDownload(path: string, filename: string): Promise<void> {
   });
 
   if (res.status === 401) {
-    const newToken = await getRefreshedAccessToken();
+    const newToken = await resolveRefreshedToken(sentToken);
     if (newToken) {
       headers["Authorization"] = `Bearer ${newToken}`;
       res = await fetch(`${API_BASE}${path}`, {
@@ -253,19 +347,14 @@ async function apiDownload(path: string, filename: string): Promise<void> {
   }
 
   if (!res.ok) {
-    let errorBody: APIError;
+    const reqId = res.headers.get("X-Request-ID") || "unknown";
+    let parsed: any = null;
     try {
-      errorBody = await res.json();
+      parsed = await res.json();
     } catch {
-      errorBody = {
-        error: "DownloadError",
-        message: `HTTP ${res.status} — ${res.statusText}`,
-        status_code: res.status,
-        request_id: res.headers.get("X-Request-ID") || "unknown",
-        path,
-      };
+      parsed = null;
     }
-    throw errorBody;
+    throw normalizeApiError(parsed, res.status, res.statusText, path, reqId);
   }
 
   const blob = await res.blob();
@@ -304,27 +393,30 @@ export const authApi = {
       body: form.toString(),
     });
     if (!res.ok) {
-      let err: APIError;
+      const reqId = res.headers.get("X-Request-ID") || "unknown";
+      let parsed: any = null;
       try {
-        err = await res.json();
+        parsed = await res.json();
       } catch {
-        err = {
-          error: "AuthError",
-          message: `HTTP ${res.status} — ${res.statusText}`,
-          status_code: res.status,
-          request_id: res.headers.get("X-Request-ID") || "unknown",
-          path: "/auth/token",
-        };
+        parsed = null;
       }
-      throw err;
+      throw normalizeApiError(parsed, res.status, res.statusText, "/auth/token", reqId);
     }
     return res.json();
   },
 
-  logout: (): Promise<void> => {
+  me: async (explicitToken?: string): Promise<User> => {
+    if (DemoStore.isEnabled()) return DemoStore.getMe();
+    return apiFetch(
+      "/auth/me",
+      explicitToken ? { headers: { Authorization: `Bearer ${explicitToken}` } } : {}
+    );
+  },
+
+  logout: async (): Promise<void> => {
     if (DemoStore.isEnabled()) {
       DemoStore.disable();
-      return Promise.resolve();
+      return;
     }
     return apiFetch("/auth/logout", { method: "POST" });
   },
@@ -350,10 +442,10 @@ export const authApi = {
 // ─── Documents API ────────────────────────────────────────
 
 export const documentsApi = {
-  list: (page = 1, limit = 20): Promise<Document[]> => {
+  list: async (page = 1, limit = 20): Promise<Document[]> => {
     if (DemoStore.isEnabled()) {
       const start = (page - 1) * limit;
-      return Promise.resolve(DemoStore.listDocuments().slice(start, start + limit));
+      return DemoStore.listDocuments().slice(start, start + limit);
     }
     return apiFetch(`/documents?page=${page}&limit=${limit}`);
   },
@@ -369,12 +461,12 @@ export const documentsApi = {
     return all;
   },
 
-  get: (id: number): Promise<Document> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.getDocument(id));
+  get: async (id: number): Promise<Document> => {
+    if (DemoStore.isEnabled()) return DemoStore.getDocument(id);
     return apiFetch(`/documents/${id}`);
   },
 
-  upload: (file: File): Promise<Document> => {
+  upload: async (file: File): Promise<Document> => {
     if (DemoStore.isEnabled()) return DemoStore.uploadDocument(file);
     const form = new FormData();
     form.append("file", file);
@@ -384,18 +476,23 @@ export const documentsApi = {
     });
   },
 
-  delete: (id: number): Promise<{ status: string; message: string }> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.deleteDocument(id));
+  delete: async (id: number): Promise<{ status: string; message: string }> => {
+    if (DemoStore.isEnabled()) return DemoStore.deleteDocument(id);
     return apiFetch(`/documents/${id}`, { method: "DELETE" });
   },
 
-  search: (id: number, query: string, limit = 5): Promise<Array<{ score: number; text: string; page_number: number }>> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.searchDocument(id, query, limit));
+  search: async (id: number, query: string, limit = 5): Promise<Array<{ score: number; text: string; page_number: number }>> => {
+    if (DemoStore.isEnabled()) return DemoStore.searchDocument(id, query, limit);
     return apiFetch(`/documents/${id}/search?query=${encodeURIComponent(query)}&top_k=${limit}`);
   },
 
-  chat: (id: number, message: string, history: Array<{ role: string; content: string }>): Promise<{ answer: string; citations: Array<{ text: string; page_number: number }> }> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.chatDocument(id, message));
+  pageLayout: async (id: number, pageNumber: number): Promise<DocumentPageLayout> => {
+    if (DemoStore.isEnabled()) return DemoStore.getDocumentPage(id, pageNumber);
+    return apiFetch(`/documents/${id}/pages/${pageNumber}`);
+  },
+
+  chat: async (id: number, message: string, history: Array<{ role: string; content: string }>): Promise<{ answer: string; citations: Array<{ text: string; page_number: number }> }> => {
+    if (DemoStore.isEnabled()) return DemoStore.chatDocument(id, message);
     return apiFetch(`/documents/${id}/chat`, {
       method: "POST",
       body: JSON.stringify({ message, history }),
@@ -406,10 +503,10 @@ export const documentsApi = {
 // ─── Frameworks API ───────────────────────────────────────
 
 export const frameworksApi = {
-  list: (page = 1, limit = 20): Promise<Framework[]> => {
+  list: async (page = 1, limit = 20): Promise<Framework[]> => {
     if (DemoStore.isEnabled()) {
       const start = (page - 1) * limit;
-      return Promise.resolve(DemoStore.listFrameworks().slice(start, start + limit));
+      return DemoStore.listFrameworks().slice(start, start + limit);
     }
     return apiFetch(`/frameworks?page=${page}&limit=${limit}`);
   },
@@ -425,26 +522,26 @@ export const frameworksApi = {
     return all;
   },
 
-  create: (data: {
+  create: async (data: {
     name: string;
     description: string;
     rules: ComplianceRule[];
   }): Promise<Framework> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.createFramework(data));
+    if (DemoStore.isEnabled()) return DemoStore.createFramework(data);
     return apiFetch("/frameworks", { method: "POST", body: JSON.stringify(data) });
   },
 
-  update: (id: number, data: {
+  update: async (id: number, data: {
     name?: string;
     description?: string;
     rules?: ComplianceRule[];
   }): Promise<Framework> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.updateFramework(id, data));
+    if (DemoStore.isEnabled()) return DemoStore.updateFramework(id, data);
     return apiFetch(`/frameworks/${id}`, { method: "PUT", body: JSON.stringify(data) });
   },
 
-  delete: (id: number): Promise<{ status: string; message: string }> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.deleteFramework(id));
+  delete: async (id: number): Promise<{ status: string; message: string }> => {
+    if (DemoStore.isEnabled()) return DemoStore.deleteFramework(id);
     return apiFetch(`/frameworks/${id}`, { method: "DELETE" });
   },
 };
@@ -452,17 +549,17 @@ export const frameworksApi = {
 // ─── Audits API ───────────────────────────────────────────
 
 export const auditsApi = {
-  run: (document_id: number, framework_id: number): Promise<AuditJob> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.runAudit(document_id, framework_id));
+  run: async (document_id: number, framework_id: number): Promise<AuditJob> => {
+    if (DemoStore.isEnabled()) return DemoStore.runAudit(document_id, framework_id);
     return apiFetch("/audits/run", {
       method: "POST",
       body: JSON.stringify({ document_id, framework_id }),
     });
   },
 
-  runBatch: (document_ids: number[], framework_id: number): Promise<AuditJob[]> => {
+  runBatch: async (document_ids: number[], framework_id: number): Promise<AuditJob[]> => {
     if (DemoStore.isEnabled()) {
-      return Promise.resolve(document_ids.map((docId) => DemoStore.runAudit(docId, framework_id)));
+      return document_ids.map((docId) => DemoStore.runAudit(docId, framework_id));
     }
     return apiFetch("/audits/batch", {
       method: "POST",
@@ -470,39 +567,58 @@ export const auditsApi = {
     });
   },
 
-  get: (id: number): Promise<AuditJob> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.getAudit(id));
+  get: async (id: number): Promise<AuditJob> => {
+    if (DemoStore.isEnabled()) return DemoStore.getAudit(id);
     return apiFetch(`/audits/${id}`);
   },
 
-  list: (): Promise<AuditJob[]> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.listAudits());
-    return apiFetch("/audits");
+  list: async (page = 1, limit = 100): Promise<AuditJob[]> => {
+    if (DemoStore.isEnabled()) {
+      const start = (page - 1) * limit;
+      return DemoStore.listAudits().slice(start, start + limit);
+    }
+    return apiFetch(`/audits?page=${page}&limit=${limit}`);
   },
 
-  retry: (id: number): Promise<AuditJob> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.retryAudit(id));
+  listAll: async (): Promise<AuditJob[]> => {
+    if (DemoStore.isEnabled()) return DemoStore.listAudits();
+    const all: AuditJob[] = [];
+    for (let page = 1; page <= 50; page++) {
+      const batch = await auditsApi.list(page, 200);
+      all.push(...batch);
+      if (batch.length < 200) break;
+    }
+    return all;
+  },
+
+  overrideHistory: async (id: number): Promise<OverrideHistoryEntry[]> => {
+    if (DemoStore.isEnabled()) return DemoStore.getOverrideHistory(id);
+    return apiFetch(`/audits/${id}/override-history`);
+  },
+
+  retry: async (id: number): Promise<AuditJob> => {
+    if (DemoStore.isEnabled()) return DemoStore.retryAudit(id);
     return apiFetch(`/audits/${id}/retry`, { method: "POST" });
   },
 
-  delete: (id: number): Promise<{ status: string; message: string }> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.deleteAudit(id));
+  delete: async (id: number): Promise<{ status: string; message: string }> => {
+    if (DemoStore.isEnabled()) return DemoStore.deleteAudit(id);
     return apiFetch(`/audits/${id}`, { method: "DELETE" });
   },
 
-  findings: (id: number): Promise<AuditFinding[]> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.getFindings(id));
+  findings: async (id: number): Promise<AuditFinding[]> => {
+    if (DemoStore.isEnabled()) return DemoStore.getFindings(id);
     return apiFetch(`/audits/${id}/findings`);
   },
 
-  overrideFinding: (
+  overrideFinding: async (
     jobId: number,
     findingId: number,
     status: string,
     explanation: string
   ): Promise<any> => {
     if (DemoStore.isEnabled()) {
-      return Promise.resolve(DemoStore.overrideFinding(jobId, findingId, status, explanation));
+      return DemoStore.overrideFinding(jobId, findingId, status, explanation);
     }
     return apiFetch(`/audits/${jobId}/findings/${findingId}/override`, {
       method: "POST",
@@ -510,23 +626,23 @@ export const auditsApi = {
     });
   },
 
-  compare: (jobA: number, jobB: number): Promise<any> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.compareAudits(jobA, jobB));
+  compare: async (jobA: number, jobB: number): Promise<any> => {
+    if (DemoStore.isEnabled()) return DemoStore.compareAudits(jobA, jobB);
     return apiFetch(`/audits/compare?job_a=${jobA}&job_b=${jobB}`);
   },
 
-  downloadPdf: (jobId: number): Promise<void> => {
+  downloadPdf: async (jobId: number): Promise<void> => {
     if (DemoStore.isEnabled()) {
       DemoStore.downloadPdf(jobId);
-      return Promise.resolve();
+      return;
     }
     return apiDownload(`/audits/${jobId}/pdf`, `aegispact-scorecard-${jobId}.pdf`);
   },
 
-  downloadComparisonPdf: (jobA: number, jobB: number): Promise<void> => {
+  downloadComparisonPdf: async (jobA: number, jobB: number): Promise<void> => {
     if (DemoStore.isEnabled()) {
       DemoStore.downloadComparisonPdf(jobA, jobB);
-      return Promise.resolve();
+      return;
     }
     return apiDownload(
       `/audits/compare/pdf?id_a=${jobA}&id_b=${jobB}`,
@@ -534,10 +650,10 @@ export const auditsApi = {
     );
   },
 
-  downloadCsv: (): Promise<void> => {
+  downloadCsv: async (): Promise<void> => {
     if (DemoStore.isEnabled()) {
       DemoStore.downloadCsv();
-      return Promise.resolve();
+      return;
     }
     return apiDownload("/audits/export", "aegispact-compliance-logs.csv");
   },
@@ -581,7 +697,7 @@ export const auditsApi = {
 
     (async () => {
       try {
-        let token = TokenStore.get();
+        const sentToken = TokenStore.get();
         const doFetch = (authToken: string | null) =>
           fetch(`${API_BASE}/audits/${jobId}/stream`, {
             method: "GET",
@@ -590,12 +706,11 @@ export const auditsApi = {
             signal: controller.signal,
           });
 
-        let res = await doFetch(token);
+        let res = await doFetch(sentToken);
         if (res.status === 401) {
-          const refreshed = await getRefreshedAccessToken();
+          const refreshed = await resolveRefreshedToken(sentToken);
           if (refreshed) {
-            token = refreshed;
-            res = await doFetch(token);
+            res = await doFetch(refreshed);
           }
         }
 
@@ -623,7 +738,12 @@ export const auditsApi = {
               .map((line) => line.slice(5).trimStart());
             if (dataLines.length === 0) continue;
 
-            const data = JSON.parse(dataLines.join("\n"));
+            let data: any;
+            try {
+              data = JSON.parse(dataLines.join("\n"));
+            } catch {
+              continue;
+            }
             onMessage(data);
             if (data.done) {
               finished = true;
@@ -635,7 +755,7 @@ export const auditsApi = {
         }
 
         if (!finished && !controller.signal.aborted) {
-          onDone?.();
+          onError?.();
         }
       } catch {
         if (!controller.signal.aborted) {
@@ -653,14 +773,14 @@ export const auditsApi = {
 // ─── Health ───────────────────────────────────────────────
 
 export const healthApi = {
-  check: (): Promise<{ status: string; version: string; service: string; timestamp: string }> => {
+  check: async (): Promise<{ status: string; version: string; service: string; timestamp: string }> => {
     if (DemoStore.isEnabled()) {
-      return Promise.resolve({
+      return {
         status: "healthy",
         version: "1.0.0-demo",
         service: "AegisPact.AI Demo",
         timestamp: new Date().toISOString(),
-      });
+      };
     }
     return apiFetch("/health");
   },
@@ -679,29 +799,29 @@ export interface AuditSchedule {
 }
 
 export const schedulesApi = {
-  list: (): Promise<AuditSchedule[]> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.listSchedules());
+  list: async (): Promise<AuditSchedule[]> => {
+    if (DemoStore.isEnabled()) return DemoStore.listSchedules();
     return apiFetch("/schedules");
   },
 
-  create: (data: { document_id: number; framework_id: number; cron_expression: string }): Promise<AuditSchedule> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.createSchedule(data));
+  create: async (data: { document_id: number; framework_id: number; cron_expression: string }): Promise<AuditSchedule> => {
+    if (DemoStore.isEnabled()) return DemoStore.createSchedule(data);
     return apiFetch("/schedules", {
       method: "POST",
       body: JSON.stringify(data),
     });
   },
 
-  update: (id: number, data: { cron_expression?: string; is_active?: boolean }): Promise<AuditSchedule> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.updateSchedule(id, data));
+  update: async (id: number, data: { cron_expression?: string; is_active?: boolean }): Promise<AuditSchedule> => {
+    if (DemoStore.isEnabled()) return DemoStore.updateSchedule(id, data);
     return apiFetch(`/schedules/${id}`, {
       method: "PATCH",
       body: JSON.stringify(data),
     });
   },
 
-  delete: (id: number): Promise<{ status: string; message: string }> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.deleteSchedule(id));
+  delete: async (id: number): Promise<{ status: string; message: string }> => {
+    if (DemoStore.isEnabled()) return DemoStore.deleteSchedule(id);
     return apiFetch(`/schedules/${id}`, { method: "DELETE" });
   },
 };
@@ -720,24 +840,25 @@ export const usersApi = {
     return all;
   },
 
-  create: (data: {
+  create: async (data: {
     email: string;
     password: string;
     full_name: string;
     is_admin: boolean;
+    role?: "ADMIN" | "AUDITOR" | "VIEWER";
   }): Promise<User> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.createUser(data));
+    if (DemoStore.isEnabled()) return DemoStore.createUser(data);
     return apiFetch("/users", {
       method: "POST",
       body: JSON.stringify(data),
     });
   },
 
-  update: (
+  update: async (
     id: number,
-    data: { is_active?: boolean; is_admin?: boolean }
+    data: { is_active?: boolean; is_admin?: boolean; role?: "ADMIN" | "AUDITOR" | "VIEWER" }
   ): Promise<User> => {
-    if (DemoStore.isEnabled()) return Promise.resolve(DemoStore.updateUser(id, data));
+    if (DemoStore.isEnabled()) return DemoStore.updateUser(id, data);
     return apiFetch(`/users/${id}`, {
       method: "PATCH",
       body: JSON.stringify(data),

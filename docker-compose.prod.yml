@@ -1,0 +1,52 @@
+# Production override: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+services:
+  postgres:
+    ports: !reset []
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-contract_auditor}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in production}
+
+  redis:
+    ports: !reset []
+
+  vector-db:
+    ports: !reset []
+
+  web-api:
+    ports: !reset []
+    environment:
+      - ENV=production
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in production}@postgres:5432/${POSTGRES_DB:-contract_auditor}
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET must be set in production}
+      - METRICS_TOKEN=${METRICS_TOKEN:?METRICS_TOKEN must be set in production}
+      - COOKIE_SAMESITE=${COOKIE_SAMESITE:-none}
+      - COOKIE_SECURE=${COOKIE_SECURE:-true}
+      - CORS_ORIGINS=${CORS_ORIGINS:?CORS_ORIGINS must be set in production}
+
+  celery-worker:
+    environment:
+      - ENV=production
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in production}@postgres:5432/${POSTGRES_DB:-contract_auditor}
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET must be set in production}
+
+  frontend:
+    ports: !reset []
+
+  flower:
+    ports: !reset []
+    environment:
+      - FLOWER_BASIC_AUTH=${FLOWER_BASIC_AUTH:?FLOWER_BASIC_AUTH must be set in production}
+
+  nginx:
+    ports: !override
+      - "80:80"
+      - "443:443"
+    volumes: !override
+      - ./nginx/nginx.prod.conf:/etc/nginx/nginx.conf:ro
+      - ${TLS_CERT_DIR:-./certs}:/etc/nginx/certs:ro
+    healthcheck: !override
+      test: ["CMD-SHELL", "wget -q --no-check-certificate -O /dev/null https://localhost/api/v1/health/live || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5

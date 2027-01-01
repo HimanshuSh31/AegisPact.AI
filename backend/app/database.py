@@ -1,27 +1,45 @@
 from typing import AsyncGenerator
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from sqlalchemy.orm import sessionmaker
 from sqlmodel import SQLModel
 from app.config import settings
 
-# Create database engine
-engine = create_async_engine(
-    settings.DATABASE_URL,
-    echo=False,
-    future=True
-)
+_is_sqlite = settings.DATABASE_URL.startswith("sqlite")
+
+# Create database engine with pool hardening on Postgres/network DBs
+_engine_kwargs = {"echo": False, "future": True}
+if not _is_sqlite:
+    _engine_kwargs.update(
+        pool_pre_ping=True,
+        pool_recycle=1800,
+        pool_size=20,
+        max_overflow=10,
+    )
+
+engine = create_async_engine(settings.DATABASE_URL, **_engine_kwargs)
+
+if _is_sqlite:
+    @event.listens_for(engine.sync_engine, "connect")
+    def _enable_sqlite_fk_pragma(dbapi_conn, _connection_record):
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
 
 # Async session factory
 async_session_maker = sessionmaker(
     engine, class_=AsyncSession, expire_on_commit=False
 )
 
-# FastAPI Dependency for db session
+# FastAPI Dependency for db session (avoids redundant commits on read-only queries)
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with async_session_maker() as session:
         try:
             yield session
-            await session.commit()
+            if session.new or session.dirty or session.deleted:
+                await session.commit()
+            else:
+                await session.rollback()
         except Exception:
             await session.rollback()
             raise
@@ -48,11 +66,29 @@ async def init_db() -> None:
 
             table_names = set(inspector.get_table_names())
 
-            # Check user session invalidation column
+            # Check user session invalidation & RBAC columns
             if "user" in table_names:
                 user_columns = [col["name"] for col in inspector.get_columns("user")]
                 if "token_version" not in user_columns:
                     sync_conn.execute(text(f"ALTER TABLE {user_table_quoted} ADD COLUMN token_version INTEGER DEFAULT 1"))
+                if "role" not in user_columns:
+                    sync_conn.execute(text(f"ALTER TABLE {user_table_quoted} ADD COLUMN role VARCHAR(20) DEFAULT 'AUDITOR'"))
+                    sync_conn.execute(text(f"UPDATE {user_table_quoted} SET role = 'ADMIN' WHERE is_admin = {bool_true}"))
+
+            # Check document deduplication & index columns
+            if "document" in table_names:
+                doc_columns = [col["name"] for col in inspector.get_columns("document")]
+                if "content_hash" not in doc_columns:
+                    sync_conn.execute(text("ALTER TABLE document ADD COLUMN content_hash VARCHAR(64)"))
+
+            # Check audit_job observability columns
+            if "audit_job" in table_names:
+                job_columns = [col["name"] for col in inspector.get_columns("audit_job")]
+                if "error_message" not in job_columns:
+                    sync_conn.execute(text("ALTER TABLE audit_job ADD COLUMN error_message TEXT"))
+                if "telemetry" not in job_columns:
+                    json_type = "JSON" if is_pg else "TEXT"
+                    sync_conn.execute(text(f"ALTER TABLE audit_job ADD COLUMN telemetry {json_type}"))
 
             # Check audit_finding human override fields
             if "audit_finding" in table_names:
@@ -75,8 +111,8 @@ async def init_db() -> None:
                 sync_conn.execute(text(f"""
                     CREATE TABLE audit_schedule (
                         id {pk_type},
-                        document_id INTEGER NOT NULL,
-                        framework_id INTEGER NOT NULL,
+                        document_id INTEGER NOT NULL REFERENCES document(id),
+                        framework_id INTEGER NOT NULL REFERENCES compliance_framework(id),
                         cron_expression VARCHAR(100) DEFAULT '0 0 * * *',
                         is_active BOOLEAN DEFAULT {bool_true},
                         next_run_at {ts_type},
@@ -87,5 +123,16 @@ async def init_db() -> None:
                 sched_columns = [col["name"] for col in inspector.get_columns("audit_schedule")]
                 if "is_active" not in sched_columns:
                     sync_conn.execute(text(f"ALTER TABLE audit_schedule ADD COLUMN is_active BOOLEAN DEFAULT {bool_true}"))
-                
+
+            # Ensure helpful secondary indexes exist on pre-existing schemas
+            for idx_sql in (
+                "CREATE INDEX IF NOT EXISTS ix_document_content_hash ON document (content_hash)",
+                "CREATE INDEX IF NOT EXISTS ix_document_status ON document (status)",
+                "CREATE INDEX IF NOT EXISTS ix_document_created_at ON document (created_at)",
+                "CREATE INDEX IF NOT EXISTS ix_audit_job_status ON audit_job (status)",
+                "CREATE INDEX IF NOT EXISTS ix_audit_job_started_at ON audit_job (started_at)",
+                "CREATE INDEX IF NOT EXISTS ix_audit_schedule_active_next ON audit_schedule (is_active, next_run_at)",
+            ):
+                sync_conn.execute(text(idx_sql))
+
         await conn.run_sync(upgrade_schema)

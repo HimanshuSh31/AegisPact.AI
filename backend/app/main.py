@@ -1,11 +1,15 @@
 import os
 import io
 import re
+import hmac
 import json
 import uuid
+import hashlib
 import shutil
 import asyncio
+import contextlib
 from typing import List, Optional, AsyncGenerator, Literal
+from urllib.parse import urlparse
 from pydantic import BaseModel, Field
 from contextlib import asynccontextmanager
 
@@ -21,6 +25,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi import APIRouter
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from prometheus_client import CollectorRegistry, Counter, Summary, Gauge, generate_latest, CONTENT_TYPE_LATEST
 from sqlmodel import delete, select, text, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,29 +36,33 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
 from app.config import settings
-from app.database import get_db, init_db, async_session_maker
+from app.database import get_db, init_db, async_session_maker, engine
 from app.logger import get_logger
 from app.models import (
-    User, Organization, Document, ComplianceFramework, AuditJob, AuditFinding,
+    User, UserRole, Organization, Document, ComplianceFramework, AuditJob, AuditFinding, OverrideAuditLog,
     UserCreate, UserRead, Token, FrameworkCreate, AuditJobCreate, AuditJobBatchCreate, JobStatus, DocumentRead,
     AuditFindingOverride, FindingStatus, AuditSchedule, AuditScheduleCreate, AuditScheduleUpdate, FrameworkUpdate,
     TeamMemberCreate, TeamMemberUpdate, PasswordChangeRequest,
 )
 from jose import jwt, JWTError
 from app.auth import (
-    get_password_hash, verify_password, create_access_token, create_refresh_token,
-    get_current_user, require_admin, revoke_token, is_token_revoked
+    get_password_hash, verify_password, needs_password_rehash, create_access_token, create_refresh_token,
+    get_current_user, require_admin, require_auditor, revoke_token, is_token_revoked,
+    issue_stream_ticket, consume_stream_ticket,
 )
 from app.cron import calculate_next_run  # noqa: F401
-from app.redis_pool import get_redis_client, close_redis_client
+from app.redis_pool import (
+    get_redis_client, create_pubsub_client, close_redis_client,
+    redis_recently_offline, mark_redis_offline, mark_redis_online,
+)
 from app.time_utils import utc_now
 from app.worker import (
     celery_app, process_document_task, run_audit_job_task,
     async_process_document, async_run_audit_job
 )
-from app.middleware import RequestIDMiddleware
+from app.middleware import RequestIDMiddleware, TrustedProxyHeadersMiddleware
 from app.pdf_generator import generate_compliance_pdf, generate_comparison_pdf
-from app.rag_engine import SemanticChunker, DenseRetriever
+from app.rag_engine import SemanticChunker, DenseRetriever, sanitize_contract_context
 
 log = get_logger(__name__)
 
@@ -104,10 +113,14 @@ async def cron_scheduler_loop():
                 due = (await db.execute(stmt)).scalars().all()
 
                 jobs_to_run_eager: List[int] = []
+                jobs_to_run_celery: List[int] = []
                 for sched in due:
                     doc = await db.get(Document, sched.document_id)
                     fw = await db.get(ComplianceFramework, sched.framework_id)
                     if not doc or not fw:
+                        sched.is_active = False
+                        db.add(sched)
+                        log.warning("cron_schedule_deactivated_orphaned", schedule_id=sched.id)
                         continue
 
                     if doc.status == JobStatus.COMPLETED and doc.parsing_result:
@@ -123,7 +136,7 @@ async def cron_scheduler_loop():
                         if celery_app.conf.task_always_eager:
                             jobs_to_run_eager.append(job.id)
                         else:
-                            run_audit_job_task.delay(job.id)
+                            jobs_to_run_celery.append(job.id)
 
                         sched.next_run_at = calculate_next_run(sched.cron_expression)
                         db.add(sched)
@@ -133,6 +146,9 @@ async def cron_scheduler_loop():
                         db.add(sched)
 
                 await db.commit()
+
+                for job_id in jobs_to_run_celery:
+                    run_audit_job_task.delay(job_id)
 
                 for job_id in jobs_to_run_eager:
                     asyncio.create_task(async_run_audit_job(job_id))
@@ -152,9 +168,12 @@ async def lifespan(app: FastAPI):
     
     yield
     
-    # Cancel task & close pooled clients on shutdown
+    # Cancel background scheduler task cleanly & dispose connection pools
     loop_task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await loop_task
     await close_redis_client()
+    await engine.dispose()
     log.info("shutdown", service="AegisPact.AI API")
 
 # ---------------------------------------------------------
@@ -175,15 +194,13 @@ app = FastAPI(
 )
 
 import time
-import threading
-from collections import defaultdict
 
 # Middlewares: Starlette executes add_middleware in reverse registration order,
 # so register innermost first and outermost (CORSMiddleware) last.
 app.state.limiter = limiter
 
 @app.exception_handler(RateLimitExceeded)
-async def rate_limit_handler(request: Request, exc: RateLimitExceeded):
+def rate_limit_handler(request: Request, exc: RateLimitExceeded):
     request_id = getattr(request.state, "request_id", str(uuid.uuid4()))
     return JSONResponse(
         status_code=429,
@@ -200,10 +217,38 @@ async def rate_limit_handler(request: Request, exc: RateLimitExceeded):
 app.add_middleware(SlowAPIMiddleware)
 app.add_middleware(RequestIDMiddleware)
 
-METRICS_LOCK = threading.Lock()
-HTTP_REQUESTS_TOTAL = defaultdict(int)
-HTTP_REQUEST_DURATION_SUM = defaultdict(float)
-HTTP_REQUEST_DURATION_COUNT = defaultdict(int)
+_METRICS_REGISTRY = CollectorRegistry()
+PROM_HTTP_REQUESTS_TOTAL = Counter(
+    "http_requests_total",
+    "Total number of HTTP requests processed.",
+    ["method", "status", "path"],
+    registry=_METRICS_REGISTRY,
+)
+PROM_HTTP_REQUEST_DURATION = Summary(
+    "http_request_duration_seconds",
+    "HTTP request latency in seconds.",
+    ["method", "path"],
+    registry=_METRICS_REGISTRY,
+)
+PROM_COMPLETED_AUDITS = Gauge(
+    "aegispact_completed_audits_total",
+    "Total completed compliance audits.",
+    registry=_METRICS_REGISTRY,
+)
+PROM_FAILED_AUDITS = Gauge(
+    "aegispact_failed_audits_total",
+    "Total failed compliance audits.",
+    registry=_METRICS_REGISTRY,
+)
+PROM_AVG_SCORE = Gauge(
+    "aegispact_avg_compliance_score",
+    "Average compliance score of completed contracts.",
+    registry=_METRICS_REGISTRY,
+)
+_ALLOWED_METRICS_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+_METRICS_DB_LAST_REFRESH = 0.0
+_METRICS_DB_TTL_SECONDS = 30.0
+
 
 @app.middleware("http")
 async def prometheus_metrics_middleware(request: Request, call_next):
@@ -211,7 +256,7 @@ async def prometheus_metrics_middleware(request: Request, call_next):
     if path in ("/metrics", "/api/v1/metrics"):
         return await call_next(request)
 
-    start_time = time.time()
+    start_time = time.monotonic()
     try:
         response = await call_next(request)
         status_code = response.status_code
@@ -219,69 +264,53 @@ async def prometheus_metrics_middleware(request: Request, call_next):
         status_code = 500
         raise exc
     finally:
-        duration = time.time() - start_time
-        method = request.method
+        duration = time.monotonic() - start_time
+        raw_method = (request.method or "").upper()
+        method = raw_method if raw_method in _ALLOWED_METRICS_METHODS else "OTHER"
         matched_route = request.scope.get("route")
         normalized_path = getattr(matched_route, "path", None) or "unmatched"
 
-        with METRICS_LOCK:
-            HTTP_REQUESTS_TOTAL[(method, status_code, normalized_path)] += 1
-            HTTP_REQUEST_DURATION_SUM[(method, normalized_path)] += duration
-            HTTP_REQUEST_DURATION_COUNT[(method, normalized_path)] += 1
+        PROM_HTTP_REQUESTS_TOTAL.labels(method=method, status=str(status_code), path=normalized_path).inc()
+        PROM_HTTP_REQUEST_DURATION.labels(method=method, path=normalized_path).observe(duration)
 
     return response
 
+
 @app.get("/metrics", summary="Prometheus metrics endpoint", tags=["System"])
 async def metrics_endpoint(request: Request, db: AsyncSession = Depends(get_db)):
+    global _METRICS_DB_LAST_REFRESH
     if settings.METRICS_TOKEN:
         auth_header = request.headers.get("Authorization", "")
-        if auth_header != f"Bearer {settings.METRICS_TOKEN}":
+        expected = f"Bearer {settings.METRICS_TOKEN}"
+        if not hmac.compare_digest(auth_header.encode("utf-8"), expected.encode("utf-8")):
             raise HTTPException(status_code=401, detail="Unauthorized metrics access")
+    elif settings.ENV.lower() == "production":
+        raise HTTPException(
+            status_code=403,
+            detail="Metrics endpoint is disabled in production without METRICS_TOKEN.",
+        )
 
-    lines = []
+    now = time.monotonic()
+    if now - _METRICS_DB_LAST_REFRESH >= _METRICS_DB_TTL_SECONDS:
+        try:
+            stmt_completed = select(text("COUNT(*)")).select_from(text("audit_job")).where(text("status = 'COMPLETED'"))
+            completed_count = (await db.execute(stmt_completed)).scalar() or 0
 
-    # 1. Request count
-    lines.append("# HELP http_requests_total Total number of HTTP requests processed.")
-    lines.append("# TYPE http_requests_total counter")
-    with METRICS_LOCK:
-        for (method, status_code, path), count in HTTP_REQUESTS_TOTAL.items():
-            lines.append(f'http_requests_total{{method="{method}",status="{status_code}",path="{path}"}} {count}')
+            stmt_failed = select(text("COUNT(*)")).select_from(text("audit_job")).where(text("status = 'FAILED'"))
+            failed_count = (await db.execute(stmt_failed)).scalar() or 0
 
-    # 2. Latency (valid Prometheus summary _sum and _count series)
-    lines.append("# HELP http_request_duration_seconds HTTP request latency in seconds.")
-    lines.append("# TYPE http_request_duration_seconds summary")
-    with METRICS_LOCK:
-        for (method, path), duration_sum in HTTP_REQUEST_DURATION_SUM.items():
-            count = HTTP_REQUEST_DURATION_COUNT[(method, path)]
-            lines.append(f'http_request_duration_seconds_sum{{method="{method}",path="{path}"}} {duration_sum:.6f}')
-            lines.append(f'http_request_duration_seconds_count{{method="{method}",path="{path}"}} {count}')
+            stmt_avg = select(text("AVG(score)")).select_from(text("audit_job")).where(text("status = 'COMPLETED' AND score IS NOT NULL"))
+            avg_score = (await db.execute(stmt_avg)).scalar() or 0.0
 
-    # 3. DB metrics
-    try:
-        stmt_completed = select(text("COUNT(*)")).select_from(text("audit_job")).where(text("status = 'COMPLETED'"))
-        completed_count = (await db.execute(stmt_completed)).scalar() or 0
+            PROM_COMPLETED_AUDITS.set(float(completed_count))
+            PROM_FAILED_AUDITS.set(float(failed_count))
+            PROM_AVG_SCORE.set(round(float(avg_score), 2))
+            _METRICS_DB_LAST_REFRESH = now
+        except Exception as exc:
+            log.warning("metrics_db_query_failed", error=str(exc))
 
-        stmt_failed = select(text("COUNT(*)")).select_from(text("audit_job")).where(text("status = 'FAILED'"))
-        failed_count = (await db.execute(stmt_failed)).scalar() or 0
-
-        stmt_avg = select(text("AVG(score)")).select_from(text("audit_job")).where(text("status = 'COMPLETED' AND score IS NOT NULL"))
-        avg_score = (await db.execute(stmt_avg)).scalar() or 0.0
-
-        lines.append("# HELP aegispact_completed_audits_total Total completed compliance audits.")
-        lines.append("# TYPE aegispact_completed_audits_total counter")
-        lines.append(f"aegispact_completed_audits_total {completed_count}")
-
-        lines.append("# HELP aegispact_failed_audits_total Total failed compliance audits.")
-        lines.append("# TYPE aegispact_failed_audits_total counter")
-        lines.append(f"aegispact_failed_audits_total {failed_count}")
-
-        lines.append("# HELP aegispact_avg_compliance_score Average compliance score of completed contracts.")
-        lines.append("# TYPE aegispact_avg_compliance_score gauge")
-        lines.append(f"aegispact_avg_compliance_score {avg_score:.2f}")
-    except Exception as exc:
-        log.warning("metrics_db_query_failed", error=str(exc))
-
-    return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
+    payload = generate_latest(_METRICS_REGISTRY)
+    return Response(content=payload, media_type=CONTENT_TYPE_LATEST)
 
 allowed_origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()]
 
@@ -292,6 +321,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-Request-ID"],
+)
+# Register CIDR-aware proxy header resolution outermost so rate limiting and logging see real client IPs
+app.add_middleware(
+    TrustedProxyHeadersMiddleware,
+    trusted_cidrs=settings.TRUSTED_PROXY_CIDRS,
 )
 
 # ---------------------------------------------------------
@@ -368,12 +402,19 @@ class AuditStreamManager:
     def __init__(self):
         self._connections: dict[int, list[WebSocket]] = {}
         self._pubsub_tasks: dict[int, asyncio.Task] = {}
+        self._ws_locks: dict[int, asyncio.Lock] = {}
+
+    async def _send_json_locked(self, ws: WebSocket, payload: dict) -> None:
+        lock = self._ws_locks.setdefault(id(ws), asyncio.Lock())
+        async with lock:
+            await ws.send_json(payload)
 
     async def _listen_redis(self, job_id: int) -> None:
+        client = None
         pubsub = None
         try:
-            r = get_redis_client()
-            pubsub = r.pubsub()
+            client = create_pubsub_client()
+            pubsub = client.pubsub()
             await pubsub.subscribe(f"audit_stream:{job_id}")
             async for raw_msg in pubsub.listen():
                 if raw_msg.get("type") != "message":
@@ -388,23 +429,31 @@ class AuditStreamManager:
                 await self._send_local(job_id, data)
         except asyncio.CancelledError:
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("ws_pubsub_listener_ended", job_id=job_id, error=str(exc))
         finally:
+            self._pubsub_tasks.pop(job_id, None)
             if pubsub is not None:
                 try:
                     await pubsub.unsubscribe(f"audit_stream:{job_id}")
                     await pubsub.aclose()
                 except Exception:
                     pass
+            if client is not None:
+                try:
+                    await client.aclose()
+                except Exception:
+                    pass
 
     async def connect(self, job_id: int, ws: WebSocket):
         await ws.accept()
         self._connections.setdefault(job_id, []).append(ws)
+        self._ws_locks[id(ws)] = asyncio.Lock()
         if job_id not in self._pubsub_tasks:
             self._pubsub_tasks[job_id] = asyncio.create_task(self._listen_redis(job_id))
 
     def disconnect(self, job_id: int, ws: WebSocket):
+        self._ws_locks.pop(id(ws), None)
         conns = self._connections.get(job_id)
         if not conns:
             return
@@ -420,7 +469,7 @@ class AuditStreamManager:
         dead = []
         for ws in list(self._connections.get(job_id, [])):
             try:
-                await ws.send_json(message)
+                await self._send_json_locked(ws, message)
             except Exception:
                 dead.append(ws)
         for ws in dead:
@@ -446,24 +495,18 @@ audit_stream = AuditStreamManager()
 v1 = APIRouter(prefix="/api/v1")
 
 # ---------------------------------------------------------
-# Health Check — probes DB, Redis, Qdrant — 60/minute
+# Health Checks — /health/live + /health/ready + /health
 # ---------------------------------------------------------
 
-@v1.get("/health", summary="Health Check", tags=["System"])
-@limiter.limit("60/minute")
-async def health_check(
-    request: Request,
-    response: Response,
-    db: AsyncSession = Depends(get_db),
-):
+async def _run_readiness_check(response: Response, db: AsyncSession) -> dict:
     services: dict[str, dict] = {}
 
-    # 1. Database probe
+    # 1. Database probe (never expose raw driver exceptions to callers)
     try:
         await db.execute(text("SELECT 1"))
-        services["database"] = {"status": "healthy", "backend": "SQLite/PostgreSQL"}
-    except Exception as exc:
-        services["database"] = {"status": "unhealthy", "error": str(exc)}
+        services["database"] = {"status": "healthy"}
+    except Exception:
+        services["database"] = {"status": "unhealthy", "detail": "database connectivity check failed"}
         log.error("health_check_db_failed", exc_info=True)
 
     # 2. Redis probe
@@ -503,6 +546,29 @@ async def health_check(
     }
 
 
+@v1.get("/health/live", summary="Liveness Probe", tags=["System"])
+async def liveness_check():
+    return {
+        "status": "alive",
+        "version": "1.0.0",
+        "service": "AegisPact.AI API",
+        "timestamp": utc_now().isoformat() + "Z",
+    }
+
+
+@v1.get("/health/ready", summary="Readiness Probe", tags=["System"])
+async def readiness_check(response: Response, db: AsyncSession = Depends(get_db)):
+    return await _run_readiness_check(response, db)
+
+
+@v1.get("/health", summary="Health Check", tags=["System"])
+async def health_check(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    return await _run_readiness_check(response, db)
+
+
 # ---------------------------------------------------------
 # Auth — 10/minute (brute-force protection)
 # ---------------------------------------------------------
@@ -538,13 +604,14 @@ async def register(
     db.add(org)
     await db.flush()
 
-    hashed_pw = get_password_hash(user_data.password)
+    hashed_pw = await asyncio.to_thread(get_password_hash, user_data.password)
     user = User(
         email=user_data.email,
         hashed_password=hashed_pw,
         full_name=user_data.full_name,
         organization_id=org.id,
-        is_admin=True
+        is_admin=True,
+        role=UserRole.ADMIN,
     )
     db.add(user)
     await db.commit()
@@ -567,7 +634,12 @@ async def login_for_access_token(
 ):
     stmt = select(User).where(User.email == form_data.username.strip().lower())
     user = (await db.execute(stmt)).scalar_one_or_none()
-    if not user or not verify_password(form_data.password, user.hashed_password):
+    pw_valid = (
+        await asyncio.to_thread(verify_password, form_data.password, user.hashed_password)
+        if user
+        else False
+    )
+    if not user or not pw_valid:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
@@ -578,6 +650,10 @@ async def login_for_access_token(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account is disabled",
         )
+    if needs_password_rehash(user.hashed_password):
+        user.hashed_password = await asyncio.to_thread(get_password_hash, form_data.password)
+        db.add(user)
+        await db.commit()
     access_token = create_access_token(data={"sub": user.email, "user_id": user.id, "tv": user.token_version})
     refresh_token = create_refresh_token(data={"sub": user.email, "user_id": user.id, "tv": user.token_version})
 
@@ -593,12 +669,35 @@ async def login_for_access_token(
     return {"access_token": access_token, "token_type": "bearer"}
 
 
-def _verify_cookie_origin(request: Request) -> None:
-    if settings.COOKIE_SAMESITE.lower() != "none":
-        return
+@v1.get(
+    "/auth/me",
+    response_model=UserRead,
+    summary="Get authenticated user profile",
+    tags=["Auth"],
+)
+async def get_auth_me(current_user: User = Depends(get_current_user)):
+    return current_user
+
+
+def _extract_request_origin(request: Request) -> Optional[str]:
     origin = request.headers.get("Origin")
-    if origin and origin not in allowed_origins:
-        raise HTTPException(status_code=403, detail="Origin not allowed for cookie operation")
+    if origin:
+        return origin.rstrip("/")
+    referer = request.headers.get("Referer")
+    if referer:
+        parsed = urlparse(referer)
+        if parsed.scheme and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}"
+    return None
+
+
+def _verify_cookie_origin(request: Request) -> None:
+    origin = _extract_request_origin(request)
+    if origin:
+        if origin not in allowed_origins:
+            raise HTTPException(status_code=403, detail="Origin not allowed for cookie operation")
+    elif settings.COOKIE_SAMESITE.lower() == "none":
+        raise HTTPException(status_code=403, detail="Origin header required for cross-site cookie operation")
 
 
 @v1.post(
@@ -628,7 +727,7 @@ async def refresh_access_token(
         jti: Optional[str] = payload.get("jti")
         exp: Optional[int] = payload.get("exp")
         token_ver = payload.get("tv")
-        if email is None or user_id is None or token_type != "refresh" or await is_token_revoked(jti):
+        if email is None or user_id is None or token_type != "refresh" or token_ver is None or await is_token_revoked(jti):
             raise HTTPException(status_code=401, detail="Invalid refresh token")
     except JWTError:
         raise HTTPException(status_code=401, detail="Expired or invalid refresh token")
@@ -637,7 +736,7 @@ async def refresh_access_token(
     user = (await db.execute(stmt)).scalar_one_or_none()
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found or inactive")
-    if token_ver is not None and token_ver != user.token_version:
+    if token_ver != user.token_version:
         raise HTTPException(status_code=401, detail="Session invalidated; please log in again")
 
     await revoke_token(jti, exp)
@@ -703,22 +802,45 @@ async def change_password(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if not verify_password(payload.current_password, current_user.hashed_password):
+    _verify_cookie_origin(request)
+    current_ok = await asyncio.to_thread(verify_password, payload.current_password, current_user.hashed_password)
+    if not current_ok:
         raise HTTPException(status_code=400, detail="Current password is incorrect.")
     if payload.current_password == payload.new_password:
         raise HTTPException(status_code=400, detail="New password must differ from current password.")
 
-    current_user.hashed_password = get_password_hash(payload.new_password)
-    current_user.token_version = (current_user.token_version or 1) + 1
-    db.add(current_user)
+    old_refresh = request.cookies.get("refresh_token")
+    if old_refresh:
+        try:
+            ref_payload = jwt.decode(old_refresh, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+            await revoke_token(ref_payload.get("jti"), ref_payload.get("exp"))
+        except JWTError:
+            pass
+
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        raw_access = auth_header.split(" ", 1)[1].strip()
+        try:
+            acc_payload = jwt.decode(raw_access, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+            await revoke_token(acc_payload.get("jti"), acc_payload.get("exp"))
+        except JWTError:
+            pass
+
+    user_record = await db.get(User, current_user.id)
+    if not user_record:
+        raise HTTPException(status_code=401, detail="Could not validate credentials")
+
+    user_record.hashed_password = await asyncio.to_thread(get_password_hash, payload.new_password)
+    user_record.token_version = (user_record.token_version or 1) + 1
+    db.add(user_record)
     await db.commit()
-    await db.refresh(current_user)
+    await db.refresh(user_record)
 
     new_access_token = create_access_token(
-        data={"sub": current_user.email, "user_id": current_user.id, "tv": current_user.token_version}
+        data={"sub": user_record.email, "user_id": user_record.id, "tv": user_record.token_version}
     )
     new_refresh_token = create_refresh_token(
-        data={"sub": current_user.email, "user_id": current_user.id, "tv": current_user.token_version}
+        data={"sub": user_record.email, "user_id": user_record.id, "tv": user_record.token_version}
     )
     response.set_cookie(
         key="refresh_token",
@@ -735,6 +857,29 @@ async def change_password(
         "access_token": new_access_token,
         "token_type": "bearer",
     }
+
+
+@v1.post(
+    "/auth/stream-ticket",
+    summary="Issue short-lived single-use ticket for SSE or WebSocket authentication",
+    tags=["Auth"],
+)
+@limiter.limit("30/minute")
+async def create_stream_ticket(
+    request: Request,
+    response: Response,
+    job_id: int = Query(..., ge=1),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    job = await db.get(AuditJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Audit Job not found")
+    doc = await db.get(Document, job.document_id)
+    if not doc or doc.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Not authorized to stream this audit job")
+    ticket = await issue_stream_ticket(current_user, job_id, ttl_seconds=30)
+    return {"ticket": ticket, "expires_in": 30}
 
 
 # ---------------------------------------------------------
@@ -789,12 +934,16 @@ async def create_organization_user(
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
 
+    resolved_role = UserRole.ADMIN if member_data.is_admin else (member_data.role or UserRole.AUDITOR)
+    resolved_is_admin = resolved_role == UserRole.ADMIN
+    user_pw_hash = await asyncio.to_thread(get_password_hash, member_data.password)
     user = User(
         email=member_data.email,
-        hashed_password=get_password_hash(member_data.password),
+        hashed_password=user_pw_hash,
         full_name=member_data.full_name,
         organization_id=current_user.organization_id,
-        is_admin=member_data.is_admin,
+        is_admin=resolved_is_admin,
+        role=resolved_role,
         is_active=True,
     )
     db.add(user)
@@ -824,13 +973,17 @@ async def update_organization_user(
     if target.id == current_user.id:
         if payload.is_active is False:
             raise HTTPException(status_code=400, detail="Admins cannot deactivate their own account.")
-        if payload.is_admin is False:
+        if payload.is_admin is False or (payload.role is not None and payload.role != UserRole.ADMIN):
             raise HTTPException(status_code=400, detail="Admins cannot remove their own administrator role.")
 
     if payload.is_active is not None:
         target.is_active = payload.is_active
-    if payload.is_admin is not None:
+    if payload.role is not None:
+        target.role = payload.role
+        target.is_admin = payload.role == UserRole.ADMIN
+    elif payload.is_admin is not None:
         target.is_admin = payload.is_admin
+        target.role = UserRole.ADMIN if payload.is_admin else UserRole.AUDITOR
 
     db.add(target)
     await db.commit()
@@ -872,7 +1025,7 @@ async def upload_document(
     response: Response,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_auditor),
     db: AsyncSession = Depends(get_db)
 ):
     raw_name = os.path.basename(file.filename or "").strip()
@@ -891,10 +1044,11 @@ async def upload_document(
     if os.path.commonpath([upload_root, file_path]) != upload_root:
         raise HTTPException(status_code=400, detail="Invalid filename.")
 
-    # Stream to disk while enforcing magic header and max 50 MB size limit
-    MAX_FILE_SIZE = 50 * 1024 * 1024
+    # Stream to disk while computing SHA-256 and enforcing magic header + max size limit
+    MAX_FILE_SIZE = settings.MAX_UPLOAD_MB * 1024 * 1024
     total_size = 0
     first_chunk = True
+    hasher = hashlib.sha256()
     try:
         while True:
             chunk = await file.read(1024 * 1024)
@@ -905,20 +1059,65 @@ async def upload_document(
                 first_chunk = False
             total_size += len(chunk)
             if total_size > MAX_FILE_SIZE:
-                raise HTTPException(status_code=413, detail="File size exceeds the 50 MB limit.")
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"File size exceeds the {settings.MAX_UPLOAD_MB} MB limit.",
+                )
+            hasher.update(chunk)
             await asyncio.to_thread(_write_bytes_to_file, file_path, chunk)
-        if first_chunk:
-            open(file_path, "wb").close()
+        if first_chunk or total_size == 0:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
     except HTTPException:
         if os.path.exists(file_path):
             os.remove(file_path)
         raise
+
+    content_hash = hasher.hexdigest()
+
+    # Check org-level SHA-256 deduplication against previously completed documents
+    existing_stmt = (
+        select(Document)
+        .where(
+            Document.organization_id == current_user.organization_id,
+            Document.content_hash == content_hash,
+            Document.file_type == file_extension,
+            Document.status == JobStatus.COMPLETED,
+        )
+        .order_by(Document.id.desc())
+    )
+    existing_doc = (await db.execute(existing_stmt)).scalars().first()
+
+    if existing_doc and existing_doc.parsing_result:
+        document = Document(
+            name=raw_name,
+            file_path=file_path,
+            file_type=file_extension,
+            size_bytes=total_size,
+            content_hash=content_hash,
+            organization_id=current_user.organization_id,
+            uploader_id=current_user.id,
+            status=JobStatus.COMPLETED,
+            parsing_result=existing_doc.parsing_result,
+        )
+        db.add(document)
+        await db.commit()
+        await db.refresh(document)
+
+        async def _index_deduped_doc(doc_id: int, manifest: dict) -> None:
+            chunker = SemanticChunker(target_chunk_size=400, overlap=50)
+            chunks = await asyncio.to_thread(chunker.chunk_document, manifest)
+            retriever = DenseRetriever(qdrant_url=settings.QDRANT_URL, ollama_base_url=settings.OLLAMA_BASE_URL)
+            await retriever.index_chunks(doc_id, chunks)
+
+        background_tasks.add_task(_index_deduped_doc, document.id, existing_doc.parsing_result)
+        return document
 
     document = Document(
         name=raw_name,
         file_path=file_path,
         file_type=file_extension,
         size_bytes=total_size,
+        content_hash=content_hash,
         organization_id=current_user.organization_id,
         uploader_id=current_user.id,
         status=JobStatus.PENDING
@@ -1183,7 +1382,7 @@ async def run_audit(
     response: Response,
     background_tasks: BackgroundTasks,
     audit_data: AuditJobCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_auditor),
     db: AsyncSession = Depends(get_db)
 ):
     doc_stmt = select(Document).where(
@@ -1235,7 +1434,7 @@ async def run_batch_audit(
     response: Response,
     background_tasks: BackgroundTasks,
     batch_data: AuditJobBatchCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_auditor),
     db: AsyncSession = Depends(get_db)
 ):
     fw_stmt = select(ComplianceFramework).where(
@@ -1430,6 +1629,16 @@ async def download_comparison_pdf(
     job_b = await db.get(AuditJob, id_b)
     if not job_a or not job_b:
         raise HTTPException(status_code=404, detail="One or both audit jobs not found")
+    if (
+        job_a.status != JobStatus.COMPLETED
+        or job_b.status != JobStatus.COMPLETED
+        or job_a.score is None
+        or job_b.score is None
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Both audit jobs must be COMPLETED before exporting a comparison PDF.",
+        )
         
     doc_a = await db.get(Document, job_a.document_id)
     doc_b = await db.get(Document, job_b.document_id)
@@ -1504,14 +1713,15 @@ async def download_comparison_pdf(
             ),
         })
 
-    pdf_bytes = generate_comparison_pdf(
+    pdf_bytes = await asyncio.to_thread(
+        generate_comparison_pdf,
         job_a=job_a,
         job_b=job_b,
         doc_a_name=doc_a.name,
         doc_b_name=doc_b.name,
         framework_name=framework_name,
         comparison_findings=comparison,
-        auditor_name=current_user.full_name
+        auditor_name=current_user.full_name,
     )
 
     return StreamingResponse(
@@ -1628,7 +1838,7 @@ async def retry_audit_job(
     response: Response,
     id: int,
     background_tasks: BackgroundTasks,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_auditor),
     db: AsyncSession = Depends(get_db),
 ):
     job = await db.get(AuditJob, id)
@@ -1642,16 +1852,27 @@ async def retry_audit_job(
     if job.status in (JobStatus.PENDING, JobStatus.PROCESSING):
         raise HTTPException(status_code=400, detail="Cannot retry an active audit job.")
 
+    await db.execute(delete(OverrideAuditLog).where(OverrideAuditLog.audit_job_id == id))
     await db.execute(delete(AuditFinding).where(AuditFinding.audit_job_id == id))
     job.status = JobStatus.PENDING
     job.score = 0.0
     job.eval_result = None
+    job.error_message = None
+    job.telemetry = None
     job.started_at = utc_now()
     job.completed_at = None
     job.run_by_id = current_user.id
     db.add(job)
     await db.commit()
     await db.refresh(job)
+
+    if not redis_recently_offline():
+        try:
+            r = get_redis_client()
+            await r.delete(f"audit_progress:{id}")
+            mark_redis_online()
+        except Exception:
+            mark_redis_offline()
 
     if celery_app.conf.task_always_eager:
         background_tasks.add_task(async_run_audit_job, job.id)
@@ -1678,6 +1899,7 @@ async def delete_audit_job(
     if not doc or doc.organization_id != current_user.organization_id:
         raise HTTPException(status_code=403, detail="Not authorized to delete this audit job")
 
+    await db.execute(delete(OverrideAuditLog).where(OverrideAuditLog.audit_job_id == id))
     await db.execute(delete(AuditFinding).where(AuditFinding.audit_job_id == id))
     await db.delete(job)
     await db.commit()
@@ -1746,68 +1968,103 @@ async def get_audit_findings(
 @v1.get(
     "/audits/{id}/stream",
     summary="Stream audit job progress via Server-Sent Events (SSE)",
-    description="Connect to receive real-time progress events from the Celery worker. Each event is a JSON object with `step`, `total`, `message`, `status`, and `done` fields.",
+    description="Connect to receive real-time progress events from the Celery worker. Authenticates via Authorization Bearer header or single-use ?ticket=.",
     tags=["Audits"],
 )
 async def stream_audit_progress(
     id: int,
     request: Request,
-    token: Optional[str] = Query(default=None, description="Bearer JWT for EventSource clients"),
-    db: AsyncSession = Depends(get_db)
+    ticket: Optional[str] = Query(default=None, description="Short-lived stream ticket from POST /auth/stream-ticket"),
+    token: Optional[str] = Query(default=None, description="Deprecated Bearer JWT (non-production only)"),
 ):
     """
     SSE endpoint — streams real progress events for a given audit job.
-    Authenticates via Authorization header or `token` query param, verifies
-    organization ownership, and polls DB status every second for up to 5 minutes.
+    Does not pin a SQLAlchemy connection while streaming.
     """
     auth_header = request.headers.get("Authorization", "")
-    raw_token = None
+    user_id: Optional[int] = None
+    token_ver: Optional[int] = None
+
     if auth_header.lower().startswith("bearer "):
         raw_token = auth_header.split(" ", 1)[1].strip()
+        try:
+            payload = jwt.decode(raw_token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+            email: Optional[str] = payload.get("sub")
+            user_id = payload.get("user_id")
+            token_type: Optional[str] = payload.get("type")
+            jti: Optional[str] = payload.get("jti")
+            token_ver = payload.get("tv")
+            if email is None or user_id is None or token_type != "access" or token_ver is None or await is_token_revoked(jti):
+                raise HTTPException(status_code=401, detail="Could not validate credentials")
+        except JWTError:
+            raise HTTPException(status_code=401, detail="Could not validate credentials")
+    elif ticket:
+        ticket_data = await consume_stream_ticket(ticket, id)
+        if not ticket_data:
+            raise HTTPException(status_code=401, detail="Invalid or expired stream ticket")
+        user_id = ticket_data["user_id"]
+        token_ver = ticket_data["tv"]
     elif token:
-        raw_token = token
-
-    if not raw_token:
+        if settings.ENV.lower() == "production":
+            raise HTTPException(status_code=401, detail="Query token authentication is disabled in production; use Authorization header or stream ticket.")
+        try:
+            payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+            email = payload.get("sub")
+            user_id = payload.get("user_id")
+            token_type = payload.get("type")
+            jti = payload.get("jti")
+            token_ver = payload.get("tv")
+            if email is None or user_id is None or token_type != "access" or token_ver is None or await is_token_revoked(jti):
+                raise HTTPException(status_code=401, detail="Could not validate credentials")
+        except JWTError:
+            raise HTTPException(status_code=401, detail="Could not validate credentials")
+    else:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    try:
-        payload = jwt.decode(raw_token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
-        email: Optional[str] = payload.get("sub")
-        user_id: Optional[int] = payload.get("user_id")
-        token_type: Optional[str] = payload.get("type")
-        jti: Optional[str] = payload.get("jti")
-        token_ver = payload.get("tv")
-        if email is None or user_id is None or token_type != "access" or await is_token_revoked(jti):
+    async with async_session_maker() as db:
+        user = await db.get(User, user_id)
+        if not user or not user.is_active or token_ver != user.token_version:
             raise HTTPException(status_code=401, detail="Could not validate credentials")
-    except JWTError:
-        raise HTTPException(status_code=401, detail="Could not validate credentials")
 
-    user_res = await db.execute(select(User).where(User.id == user_id))
-    user = user_res.scalar_one_or_none()
-    if not user or not user.is_active:
-        raise HTTPException(status_code=401, detail="Could not validate credentials")
-    if token_ver is not None and token_ver != user.token_version:
-        raise HTTPException(status_code=401, detail="Could not validate credentials")
+        job = await db.get(AuditJob, id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Audit Job not found")
 
-    job = await db.get(AuditJob, id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Audit Job not found")
-
-    doc = await db.get(Document, job.document_id)
-    if not doc or doc.organization_id != user.organization_id:
-        raise HTTPException(status_code=403, detail="Not authorized to access this audit job")
+        doc = await db.get(Document, job.document_id)
+        if not doc or doc.organization_id != user.organization_id:
+            raise HTTPException(status_code=403, detail="Not authorized to access this audit job")
 
     async def event_generator() -> AsyncGenerator[str, None]:
         last_step = 0
+        last_redis_msg = ""
         max_ticks = 300
 
         for _ in range(max_ticks):
             if await request.is_disconnected():
                 break
+
+            # Prefer fine-grained worker progress from Redis when available
+            if not redis_recently_offline():
+                try:
+                    r = get_redis_client()
+                    raw_progress = await r.get(f"audit_progress:{id}")
+                    mark_redis_online()
+                    if raw_progress:
+                        decoded = raw_progress.decode("utf-8") if isinstance(raw_progress, bytes) else str(raw_progress)
+                        if decoded != last_redis_msg:
+                            last_redis_msg = decoded
+                            parsed = json.loads(decoded)
+                            yield f"data: {decoded}\n\n"
+                            if parsed.get("done"):
+                                break
+                            await asyncio.sleep(0.75)
+                            continue
+                except Exception:
+                    mark_redis_offline()
 
             async with async_session_maker() as poll_db:
                 current_job = await poll_db.get(AuditJob, id)
@@ -1856,7 +2113,7 @@ async def stream_audit_progress(
                         "step": 4,
                         "total": 4,
                         "status": "FAILED",
-                        "message": "Audit job failed.",
+                        "message": current_job.error_message or "Audit job failed.",
                         "done": True,
                     }
                     yield f"data: {json.dumps(fail_payload)}\n\n"
@@ -1888,6 +2145,7 @@ async def stream_audit_progress(
 async def websocket_audit_stream(
     websocket: WebSocket,
     job_id: int,
+    ticket: Optional[str] = Query(default=None),
     token: Optional[str] = Query(default=None),
 ):
     """
@@ -1895,29 +2153,48 @@ async def websocket_audit_stream(
     audit progress events broadcast via AuditStreamManager.
     """
     auth_header = websocket.headers.get("authorization", "")
-    raw_token = None
+    user_id = None
+    token_ver = None
+
     if auth_header.lower().startswith("bearer "):
         raw_token = auth_header.split(" ", 1)[1].strip()
-    elif token:
-        raw_token = token
-
-    if not raw_token:
-        await websocket.close(code=1008)
-        return
-
-    try:
-        payload = jwt.decode(raw_token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
-        user_id = payload.get("user_id")
-        token_type = payload.get("type")
-        jti = payload.get("jti")
-        token_ver = payload.get("tv")
-        if user_id is None or token_type != "access" or await is_token_revoked(jti):
+        try:
+            payload = jwt.decode(raw_token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+            user_id = payload.get("user_id")
+            token_type = payload.get("type")
+            jti = payload.get("jti")
+            token_ver = payload.get("tv")
+            if user_id is None or token_type != "access" or token_ver is None or await is_token_revoked(jti):
+                await websocket.close(code=1008)
+                return
+        except JWTError:
             await websocket.close(code=1008)
             return
-    except JWTError:
+    elif ticket:
+        ticket_data = await consume_stream_ticket(ticket, job_id)
+        if not ticket_data:
+            await websocket.close(code=1008)
+            return
+        user_id = ticket_data["user_id"]
+        token_ver = ticket_data["tv"]
+    elif token and settings.ENV.lower() != "production":
+        try:
+            payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+            user_id = payload.get("user_id")
+            token_type = payload.get("type")
+            jti = payload.get("jti")
+            token_ver = payload.get("tv")
+            if user_id is None or token_type != "access" or token_ver is None or await is_token_revoked(jti):
+                await websocket.close(code=1008)
+                return
+        except JWTError:
+            await websocket.close(code=1008)
+            return
+    else:
         await websocket.close(code=1008)
         return
 
+    initial_snapshot: Optional[dict] = None
     async with async_session_maker() as db:
         user = await db.get(User, user_id)
         job = await db.get(AuditJob, job_id)
@@ -1925,20 +2202,79 @@ async def websocket_audit_stream(
         if (
             not user
             or not user.is_active
-            or (token_ver is not None and token_ver != user.token_version)
+            or token_ver != user.token_version
             or not job
             or not doc
             or doc.organization_id != user.organization_id
         ):
             await websocket.close(code=1008)
             return
+        if job.status == JobStatus.COMPLETED:
+            initial_snapshot = {
+                "step": 4,
+                "total": 4,
+                "status": "COMPLETED",
+                "score": job.score,
+                "message": "Audit complete.",
+                "done": True,
+            }
+        elif job.status == JobStatus.FAILED:
+            initial_snapshot = {
+                "step": 4,
+                "total": 4,
+                "status": "FAILED",
+                "message": job.error_message or "Audit job failed.",
+                "done": True,
+            }
+        elif job.status == JobStatus.PENDING:
+            initial_snapshot = {
+                "step": 1,
+                "total": 4,
+                "status": "PENDING",
+                "message": "Initializing audit job in worker queue...",
+                "done": False,
+            }
+        else:
+            doc_incomplete = doc.status != JobStatus.COMPLETED
+            initial_snapshot = {
+                "step": 2 if doc_incomplete else 3,
+                "total": 4,
+                "status": "PROCESSING",
+                "message": (
+                    "Parsing document layout and generating embeddings..."
+                    if doc_incomplete
+                    else "Running Hybrid RAG compliance audit and Ragas evaluation..."
+                ),
+                "done": False,
+            }
 
     await audit_stream.connect(job_id, websocket)
     try:
+        snapshot_payload = initial_snapshot
+        if not redis_recently_offline():
+            try:
+                r = get_redis_client()
+                raw_progress = await r.get(f"audit_progress:{job_id}")
+                mark_redis_online()
+                if raw_progress:
+                    decoded = raw_progress.decode("utf-8") if isinstance(raw_progress, bytes) else str(raw_progress)
+                    parsed = json.loads(decoded)
+                    if isinstance(parsed, dict):
+                        snapshot_payload = parsed
+            except Exception:
+                mark_redis_offline()
+
+        if snapshot_payload:
+            await audit_stream._send_json_locked(websocket, snapshot_payload)
+
         while True:
-            await asyncio.sleep(30)
-            await websocket.send_json({"type": "ping"})
-    except WebSocketDisconnect:
+            try:
+                await asyncio.wait_for(websocket.receive_text(), timeout=30.0)
+            except asyncio.TimeoutError:
+                await audit_stream._send_json_locked(websocket, {"type": "ping"})
+    except (WebSocketDisconnect, RuntimeError, OSError):
+        pass
+    finally:
         audit_stream.disconnect(job_id, websocket)
 
 @v1.get(
@@ -1986,12 +2322,13 @@ async def download_audit_pdf(
             "overridden_explanation": f.overridden_explanation
         })
 
-    pdf_bytes = generate_compliance_pdf(
+    pdf_bytes = await asyncio.to_thread(
+        generate_compliance_pdf,
         job=job,
         doc_name=doc.name,
         framework_name=framework_name,
         findings=enriched_findings,
-        auditor_name=current_user.full_name
+        auditor_name=current_user.full_name,
     )
 
     return StreamingResponse(
@@ -2003,19 +2340,21 @@ async def download_audit_pdf(
 
 @v1.post(
     "/audits/{id}/findings/{finding_id}/override",
-    summary="Override a compliance rule finding verdict",
+    summary="Override a compliance rule finding verdict (Auditor/Admin only)",
     tags=["Audits"],
 )
 async def override_finding(
     id: int,
     finding_id: int,
     payload: AuditFindingOverride,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_auditor),
     db: AsyncSession = Depends(get_db)
 ):
     job = await db.get(AuditJob, id)
     if not job:
         raise HTTPException(status_code=404, detail="Audit Job not found")
+    if job.status != JobStatus.COMPLETED:
+        raise HTTPException(status_code=409, detail="Only COMPLETED audit jobs can be overridden.")
 
     doc = await db.get(Document, job.document_id)
     if not doc or doc.organization_id != current_user.organization_id:
@@ -2025,13 +2364,32 @@ async def override_finding(
     if not finding or finding.audit_job_id != id:
         raise HTTPException(status_code=404, detail="Finding not found")
 
-    # Apply override
+    prev_status = finding.overridden_status if finding.is_overridden and finding.overridden_status else finding.status
+    prev_explanation = (
+        finding.overridden_explanation
+        if finding.is_overridden and finding.overridden_explanation
+        else finding.explanation
+    )
+
+    # Apply override + immutable audit trail record
     finding.is_overridden = True
     finding.overridden_status = payload.status
     finding.overridden_explanation = payload.explanation
     finding.overridden_by_id = current_user.id
     finding.overridden_at = utc_now()
     db.add(finding)
+    db.add(
+        OverrideAuditLog(
+            audit_job_id=id,
+            finding_id=finding.id,
+            actor_id=current_user.id,
+            actor_email=current_user.email,
+            previous_status=prev_status,
+            new_status=payload.status,
+            previous_explanation=prev_explanation,
+            new_explanation=payload.explanation,
+        )
+    )
     await db.flush()
 
     # Recalculate overall score for job
@@ -2063,16 +2421,68 @@ async def override_finding(
     }
 
 
+@v1.get(
+    "/audits/{id}/override-history",
+    summary="List immutable override audit trail entries for an audit job",
+    tags=["Audits"],
+)
+async def get_override_history(
+    id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    job = await db.get(AuditJob, id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Audit Job not found")
+    doc = await db.get(Document, job.document_id)
+    if not doc or doc.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    stmt = (
+        select(OverrideAuditLog)
+        .where(OverrideAuditLog.audit_job_id == id)
+        .order_by(OverrideAuditLog.created_at.desc(), OverrideAuditLog.id.desc())
+    )
+    return (await db.execute(stmt)).scalars().all()
+
+
+@v1.get(
+    "/documents/{id}/pages/{page_number}",
+    summary="Retrieve parsed page layout blocks and bounding boxes for clause inspection",
+    tags=["Documents"],
+)
+async def get_document_page_layout(
+    id: int,
+    page_number: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    doc = await db.get(Document, id)
+    if not doc or doc.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if doc.status != JobStatus.COMPLETED or not doc.parsing_result:
+        raise HTTPException(status_code=400, detail="Document layout has not been processed/parsed yet")
+    pages = doc.parsing_result.get("pages", [])
+    match = next((p for p in pages if p.get("page_number") == page_number), None)
+    if not match:
+        raise HTTPException(status_code=404, detail=f"Page {page_number} not found")
+    return {
+        "document_id": doc.id,
+        "document_name": doc.name,
+        "total_pages": len(pages),
+        "page": match,
+    }
+
+
 async def _ensure_document_indexed(
     dense_retriever: DenseRetriever,
-    doc: Document,
+    doc_id: int,
     chunks: list,
 ) -> None:
-    if str(doc.id) in dense_retriever._mock_db:
+    if str(doc_id) in dense_retriever._mock_db:
         return
-    if await dense_retriever.is_indexed_in_qdrant(doc.id):
+    if await dense_retriever.is_indexed_in_qdrant(doc_id):
         return
-    await dense_retriever.index_chunks(doc.id, chunks)
+    await dense_retriever.index_chunks(doc_id, chunks)
 
 
 @v1.get(
@@ -2085,23 +2495,24 @@ async def search_document_chunks(
     query: str,
     top_k: int = Query(default=5, ge=1, le=20),
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
 ):
-    doc = await db.get(Document, id)
-    if not doc or doc.organization_id != current_user.organization_id:
-        raise HTTPException(status_code=404, detail="Document not found")
+    async with async_session_maker() as db:
+        doc = await db.get(Document, id)
+        if not doc or doc.organization_id != current_user.organization_id:
+            raise HTTPException(status_code=404, detail="Document not found")
+        if doc.status != JobStatus.COMPLETED or not doc.parsing_result:
+            raise HTTPException(status_code=400, detail="Document layout has not been processed/parsed yet")
+        doc_id = doc.id
+        parsing_result = doc.parsing_result
 
-    if doc.status != JobStatus.COMPLETED or not doc.parsing_result:
-        raise HTTPException(status_code=400, detail="Document layout has not been processed/parsed yet")
-
-    # Generate chunks & ensure index is available
+    # Generate chunks & ensure index is available outside DB session lock
     chunker = SemanticChunker(target_chunk_size=400, overlap=50)
-    chunks = chunker.chunk_document(doc.parsing_result)
+    chunks = await asyncio.to_thread(chunker.chunk_document, parsing_result)
 
     dense_retriever = DenseRetriever(qdrant_url=settings.QDRANT_URL, ollama_base_url=settings.OLLAMA_BASE_URL)
-    await _ensure_document_indexed(dense_retriever, doc, chunks)
+    await _ensure_document_indexed(dense_retriever, doc_id, chunks)
 
-    raw_results = await dense_retriever.search(document_id=doc.id, query=query, top_k=top_k)
+    raw_results = await dense_retriever.search(document_id=doc_id, query=query, top_k=top_k)
     
     formatted = []
     for score, chunk in raw_results:
@@ -2133,27 +2544,30 @@ async def chat_document(
     id: int,
     payload: ChatPayload,
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
 ):
-    doc = await db.get(Document, id)
-    if not doc or doc.organization_id != current_user.organization_id:
-        raise HTTPException(status_code=404, detail="Document not found")
+    async with async_session_maker() as db:
+        doc = await db.get(Document, id)
+        if not doc or doc.organization_id != current_user.organization_id:
+            raise HTTPException(status_code=404, detail="Document not found")
+        if doc.status != JobStatus.COMPLETED or not doc.parsing_result:
+            raise HTTPException(status_code=400, detail="Document layout has not been processed/parsed yet")
+        doc_id = doc.id
+        parsing_result = doc.parsing_result
 
-    if doc.status != JobStatus.COMPLETED or not doc.parsing_result:
-        raise HTTPException(status_code=400, detail="Document layout has not been processed/parsed yet")
-
-    # Generate chunks & ensure index is available
+    # Generate chunks & ensure index is available outside DB session lock
     chunker = SemanticChunker(target_chunk_size=400, overlap=50)
-    chunks = chunker.chunk_document(doc.parsing_result)
+    chunks = await asyncio.to_thread(chunker.chunk_document, parsing_result)
 
     dense_retriever = DenseRetriever(qdrant_url=settings.QDRANT_URL, ollama_base_url=settings.OLLAMA_BASE_URL)
-    await _ensure_document_indexed(dense_retriever, doc, chunks)
+    await _ensure_document_indexed(dense_retriever, doc_id, chunks)
 
     # Retrieve context matches
-    raw_results = await dense_retriever.search(document_id=doc.id, query=payload.message, top_k=3)
+    raw_results = await dense_retriever.search(document_id=doc_id, query=payload.message, top_k=3)
     
     context_chunks = [chunk for _, chunk in raw_results]
-    context = "\n\n".join([f"[Page {c['page_number']}]: {c['text']}" for c in context_chunks])
+    context = "\n\n".join(
+        [f"[Page {c['page_number']}]: {sanitize_contract_context(c['text'])}" for c in context_chunks]
+    )
 
     system_prompt = (
         "You are AegisPact.AI Contract Compliance Assistant. Answer the user's question about the contract "

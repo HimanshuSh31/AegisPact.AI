@@ -177,7 +177,9 @@ export default function LoginPage() {
             {error && (
               <div className="rounded-lg border border-rose-900/40 bg-rose-950/30 px-4 py-3 text-sm text-rose-400">
                 <p>{error}</p>
-                {(error.toLowerCase().includes("fetch") || error.toLowerCase().includes("network")) && (
+                {(error.toLowerCase().includes("fetch") ||
+                  error.toLowerCase().includes("network") ||
+                  error.toLowerCase().includes("load failed")) && (
                   <p className="mt-1.5 text-xs text-slate-300">
                     Backend server unavailable? You can explore the full UI below in Interactive Demo Mode.
                   </p>

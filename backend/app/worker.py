@@ -1,5 +1,6 @@
 import os
 import html
+import json
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import logging
@@ -14,8 +15,12 @@ from app.config import settings
 from app.database import async_session_maker, init_db
 from app.models import Document, AuditJob, ComplianceFramework, AuditFinding, JobStatus, FindingStatus, Severity
 from app.parser import ContractParser
-from app.rag_engine import SemanticChunker, DenseRetriever, HybridSearchEngine, LLMAuditor
+from app.rag_engine import (
+    SemanticChunker, BM25Retriever, DenseRetriever, HybridSearchEngine,
+    LLMAuditor, LLMInferenceError, sanitize_error_message,
+)
 from app.evaluator import AuditEvaluator
+from app.redis_pool import get_redis_client, redis_recently_offline, mark_redis_offline, mark_redis_online
 from app.time_utils import utc_now
 
 logger = logging.getLogger("contract_auditor.worker")
@@ -92,16 +97,56 @@ def process_document_task(document_id: int):
     """
     return run_async(async_process_document(document_id))
 
-@celery_app.task(name="app.worker.run_audit_job_task")
-def run_audit_job_task(audit_job_id: int):
+@celery_app.task(
+    bind=True,
+    name="app.worker.run_audit_job_task",
+    autoretry_for=(LLMInferenceError,),
+    retry_backoff=True,
+    retry_backoff_max=60,
+    max_retries=3,
+)
+def run_audit_job_task(self, audit_job_id: int):
     """
     Executes a compliance framework audit on a document.
     """
-    return run_async(async_run_audit_job(audit_job_id))
+    allow_retry = (
+        not self.request.called_directly
+        and getattr(self.request, "retries", 0) < self.max_retries
+    )
+    return run_async(async_run_audit_job(audit_job_id, raise_on_llm_error=allow_retry))
 
 # ---------------------------------------------------------
 # Async Implementations
 # ---------------------------------------------------------
+
+async def _publish_job_progress(
+    job_id: int,
+    step: int,
+    total: int,
+    status_str: str,
+    message: str,
+    done: bool = False,
+    score: float | None = None,
+) -> None:
+    payload: dict = {
+        "step": step,
+        "total": total,
+        "status": status_str,
+        "message": message,
+        "done": done,
+    }
+    if score is not None:
+        payload["score"] = score
+    encoded = json.dumps(payload)
+    if not redis_recently_offline():
+        try:
+            r = get_redis_client()
+            await r.setex(f"audit_progress:{job_id}", 3600, encoded)
+            await r.publish(f"audit_stream:{job_id}", encoded)
+            mark_redis_online()
+        except Exception:
+            mark_redis_offline()
+
 
 async def async_process_document(document_id: int):
     logger.info(f"Worker task started: Parsing document {document_id}")
@@ -117,17 +162,17 @@ async def async_process_document(document_id: int):
             document.status = JobStatus.PROCESSING
             await session.commit()
 
-            # Stage A: Layout Parsing
+            # Stage A: Offload sync layout parsing to threadpool
             parser = ContractParser()
-            manifest = parser.parse_document(document.file_path)
+            manifest = await asyncio.to_thread(parser.parse_document, document.file_path)
             
             # Save parsing result (JSON manifest)
             document.parsing_result = manifest
             await session.commit()
 
-            # Stage B: Semantic Chunking & Ingestion
+            # Stage B: Offload semantic chunking & ingest embeddings
             chunker = SemanticChunker(target_chunk_size=400, overlap=50)
-            chunks = chunker.chunk_document(manifest)
+            chunks = await asyncio.to_thread(chunker.chunk_document, manifest)
             
             # Store in Vector DB
             dense_retriever = DenseRetriever(qdrant_url=settings.QDRANT_URL, ollama_base_url=settings.OLLAMA_BASE_URL)
@@ -151,7 +196,7 @@ async def async_process_document(document_id: int):
             return False
 
 
-async def async_run_audit_job(audit_job_id: int):
+async def async_run_audit_job(audit_job_id: int, raise_on_llm_error: bool = False):
     logger.info(f"Worker task started: Running audit job {audit_job_id}")
     
     async with async_session_maker() as session:
@@ -164,6 +209,7 @@ async def async_run_audit_job(audit_job_id: int):
 
         try:
             job.status = JobStatus.PROCESSING
+            job.error_message = None
             await session.commit()
 
             # Fetch associated document and framework
@@ -179,36 +225,68 @@ async def async_run_audit_job(audit_job_id: int):
             if not document.parsing_result:
                 raise ValueError("Document has not been processed/parsed yet.")
 
-            # Set up retrievers & LLM Auditor
+            rules = framework.rules or []
+            total_steps = max(len(rules) + 2, 3)
+            await _publish_job_progress(
+                job.id,
+                step=1,
+                total=total_steps,
+                status_str="PROCESSING",
+                message="Preparing semantic chunks & hybrid search indices...",
+            )
+
+            # Set up retrievers & LLM Auditor (avoid redundant re-indexing when already indexed)
             chunker = SemanticChunker(target_chunk_size=400, overlap=50)
-            chunks = chunker.chunk_document(document.parsing_result)
+            chunks = await asyncio.to_thread(chunker.chunk_document, document.parsing_result)
 
             dense_retriever = DenseRetriever(qdrant_url=settings.QDRANT_URL, ollama_base_url=settings.OLLAMA_BASE_URL)
-            # Make sure retriever has cached copy of mock chunks if not using Qdrant service
-            await dense_retriever.index_chunks(document.id, chunks)
+            if not await dense_retriever.is_indexed_in_qdrant(document.id) and str(document.id) not in dense_retriever._mock_db:
+                await dense_retriever.index_chunks(document.id, chunks)
 
+            sparse_retriever = BM25Retriever(chunks)
             hybrid_search = HybridSearchEngine(dense_retriever)
-            auditor = LLMAuditor(ollama_base_url=settings.OLLAMA_BASE_URL, model_name=settings.OLLAMA_MODEL)
+            auditor = LLMAuditor(
+                ollama_base_url=settings.OLLAMA_BASE_URL,
+                model_name=settings.OLLAMA_MODEL,
+                provider=settings.LLM_PROVIDER,
+            )
 
-            # Store details for evaluation
+            # Store details for evaluation and LLM telemetry
             questions = []
             retrieved_contexts = []
             answers = []
+            total_tokens = 0
+            total_llm_ms = 0.0
 
             findings = []
-            rules = framework.rules
             total_applicable = 0
             compliant_count = 0
 
-            for rule in rules:
+            for idx, rule in enumerate(rules, start=1):
                 rule_id = rule.get("rule_id")
                 query = f"{rule.get('title')}: {rule.get('description')}"
+
+                await _publish_job_progress(
+                    job.id,
+                    step=min(idx + 1, total_steps - 1),
+                    total=total_steps,
+                    status_str="PROCESSING",
+                    message=f"Auditing rule {idx}/{len(rules)}: {rule_id or rule.get('title')}...",
+                )
                 
-                # Hybrid Search dense + sparse (BM25)
-                context = await hybrid_search.retrieve(document.id, chunks, query, top_k=3)
+                # Hybrid Search dense + sparse (shared job-scoped BM25)
+                context = await hybrid_search.retrieve(
+                    document.id,
+                    chunks,
+                    query,
+                    top_k=3,
+                    sparse_retriever=sparse_retriever,
+                )
                 
                 # Run LLM Audit with constrained JSON
                 audit_output = await auditor.audit_rule(rule, context)
+                total_tokens += int(auditor.last_telemetry.get("tokens", 0))
+                total_llm_ms += float(auditor.last_telemetry.get("latency_ms", 0.0))
                 status_enum = FindingStatus(audit_output.status)
                 
                 # Exclude NOT_APPLICABLE from score denominator (matching override_finding)
@@ -238,6 +316,21 @@ async def async_run_audit_job(audit_job_id: int):
             # Compute compliance score percentage
             compliance_score = (compliant_count / total_applicable * 100.0) if total_applicable > 0 else 100.0
             job.score = round(compliance_score, 2)
+            job.telemetry = {
+                "provider": auditor.provider,
+                "model": auditor.model_name,
+                "rules_evaluated": len(rules),
+                "total_tokens": total_tokens,
+                "total_llm_ms": round(total_llm_ms, 2),
+            }
+
+            await _publish_job_progress(
+                job.id,
+                step=total_steps - 1,
+                total=total_steps,
+                status_str="PROCESSING",
+                message="Computing Ragas quality metrics...",
+            )
 
             # Stage C: Evaluation (Ragas + Structured Logs)
             evaluator = AuditEvaluator(settings.OLLAMA_BASE_URL)
@@ -252,6 +345,16 @@ async def async_run_audit_job(audit_job_id: int):
             job.status = JobStatus.COMPLETED
             job.completed_at = utc_now()
             await session.commit()
+
+            await _publish_job_progress(
+                job.id,
+                step=total_steps,
+                total=total_steps,
+                status_str="COMPLETED",
+                message="Audit complete.",
+                done=True,
+                score=job.score,
+            )
             
             # Send notification
             await notify_audit_completion(job.id, session)
@@ -259,19 +362,55 @@ async def async_run_audit_job(audit_job_id: int):
             logger.info(f"Worker task completed: Audit job {audit_job_id} scored {job.score}%.")
             return True
 
+        except LLMInferenceError as e:
+            safe_err = sanitize_error_message(str(e))
+            logger.warning(f"Retryable LLM inference failure on job {audit_job_id}: {safe_err}")
+            await session.rollback()
+            if raise_on_llm_error:
+                raise
+            try:
+                job_reload = await session.get(AuditJob, audit_job_id)
+                if job_reload:
+                    job_reload.status = JobStatus.FAILED
+                    job_reload.error_message = safe_err
+                    job_reload.completed_at = utc_now()
+                    await session.commit()
+                    await _publish_job_progress(
+                        job_reload.id,
+                        step=1,
+                        total=1,
+                        status_str="FAILED",
+                        message=f"Audit job failed: {safe_err}",
+                        done=True,
+                    )
+                    await notify_audit_completion(job_reload.id, session, failed=True, error_msg=safe_err)
+            except Exception as db_exc:
+                logger.error(f"Failed to record LLM failure in DB: {sanitize_error_message(str(db_exc))}")
+            return False
+
         except Exception as e:
-            logger.error(f"Worker audit job failure for job {audit_job_id}: {str(e)}", exc_info=True)
+            safe_err = sanitize_error_message(str(e))
+            logger.error(f"Worker audit job failure for job {audit_job_id}: {safe_err}", exc_info=True)
             try:
                 await session.rollback()
                 job_reload = await session.get(AuditJob, audit_job_id)
                 if job_reload:
                     job_reload.status = JobStatus.FAILED
+                    job_reload.error_message = safe_err
                     job_reload.completed_at = utc_now()
                     await session.commit()
+                    await _publish_job_progress(
+                        job_reload.id,
+                        step=1,
+                        total=1,
+                        status_str="FAILED",
+                        message="Audit job failed.",
+                        done=True,
+                    )
                     # Send failure notification
-                    await notify_audit_completion(job_reload.id, session, failed=True, error_msg=str(e))
+                    await notify_audit_completion(job_reload.id, session, failed=True, error_msg=safe_err)
             except Exception as db_exc:
-                logger.error(f"Failed to record audit job failure in DB: {str(db_exc)}")
+                logger.error(f"Failed to record audit job failure in DB: {sanitize_error_message(str(db_exc))}")
             return False
 
 
@@ -424,7 +563,9 @@ async def notify_audit_completion(job_id: int, session: AsyncSession, failed: bo
                             server.starttls()
                             server.ehlo()
                         except smtplib.SMTPNotSupportedError:
-                            pass
+                            if settings.SMTP_REQUIRE_TLS:
+                                raise RuntimeError("SMTP server does not support required STARTTLS encryption.")
+                            logger.warning("SMTP server does not support STARTTLS; proceeding unencrypted.")
                     if settings.SMTP_USER and settings.SMTP_PASSWORD:
                         server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
                     server.sendmail(settings.SMTP_FROM, user_email, msg.as_string())

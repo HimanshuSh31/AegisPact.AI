@@ -107,6 +107,7 @@ async def test_scheduler_and_exports():
         token_payload = {
             "sub": "scheduler_auditor@aegispact.ai",
             "user_id": user.id,
+            "tv": user.token_version,
             "type": "access",
             "exp": utc_now() + timedelta(hours=1)
         }

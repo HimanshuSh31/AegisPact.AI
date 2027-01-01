@@ -7,17 +7,21 @@ import {
   CheckCircle2, AlertTriangle, FileText, Info
 } from "lucide-react";
 import { frameworksApi, type Framework, type ComplianceRule } from "@/lib/api";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { SubpageHeader } from "@/components/SubpageHeader";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
 
 export default function PolicyBuilderPage() {
   const router = useRouter();
-  const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   const { success: toastSuccess, error: toastError } = useToast();
+  const isAdmin = Boolean(user && (user.is_admin || user.role === "ADMIN"));
 
   const [frameworks, setFrameworks] = useState<Framework[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [deleteTarget, setDeleteTarget] = useState<Framework | null>(null);
+  const [deleting, setDeleting] = useState<boolean>(false);
   
   // Editor State
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -134,24 +138,28 @@ export default function PolicyBuilderPage() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const handleDelete = async (id: number) => {
-    if (!window.confirm(`Are you sure you want to permanently delete Policy Framework #${id}?`)) return;
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || !isAdmin) return;
+    setDeleting(true);
     try {
-      await frameworksApi.delete(id);
-      if (editingId === id) {
+      await frameworksApi.delete(deleteTarget.id);
+      if (editingId === deleteTarget.id) {
         setEditingId(null);
         setName("");
         setDescription("");
         setRules([{ rule_id: "RULE_01", title: "New Requirement Rule", description: "Verifies standard compliance conditions...", severity: "MEDIUM" }]);
       }
       toastSuccess("Framework Deleted", "Policy configuration deleted successfully.");
+      setDeleteTarget(null);
       await loadFrameworks();
     } catch (e: any) {
       toastError("Delete Failed", e?.message || "Failed to remove framework.");
+    } finally {
+      setDeleting(false);
     }
   };
 
-  if (authLoading || loading) {
+  if (authLoading || !isAuthenticated || loading) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center">
         <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
@@ -185,7 +193,14 @@ export default function PolicyBuilderPage() {
               </p>
             </div>
 
+            {user && !isAdmin && (
+              <div className="rounded-lg border border-amber-900/40 bg-amber-950/20 px-4 py-3 text-xs text-amber-300">
+                Administrator privileges are required to create, modify, or delete compliance policy frameworks.
+              </div>
+            )}
+
             <form onSubmit={handleSave} className="space-y-6">
+              <fieldset disabled={!isAdmin || saving} className="space-y-6 disabled:opacity-60">
               <div className="space-y-2">
                 <label htmlFor="fw-name" className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Framework Name</label>
                 <input
@@ -316,8 +331,8 @@ export default function PolicyBuilderPage() {
                 )}
                 <button
                   type="submit"
-                  disabled={saving}
-                  className="rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 text-white px-4 py-2.5 text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-lg"
+                  disabled={saving || !isAdmin}
+                  className="rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white px-4 py-2.5 text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-lg"
                 >
                   {saving ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -327,6 +342,7 @@ export default function PolicyBuilderPage() {
                   {editingId ? "Save Changes" : "Create Framework"}
                 </button>
               </div>
+              </fieldset>
             </form>
           </div>
         </div>
@@ -358,22 +374,28 @@ export default function PolicyBuilderPage() {
 
                     <div className="flex items-center justify-between pt-2 border-t border-slate-900/60 text-[10px] text-slate-500">
                       <span className="font-mono text-indigo-400 font-bold">{fw.rules.length} Rules Configured</span>
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => handleStartEdit(fw)}
-                          className="text-slate-400 hover:text-white transition-colors"
-                          title="Edit Policy"
-                        >
-                          <Edit3 className="h-4 w-4" />
-                        </button>
-                        <button
-                          onClick={() => handleDelete(fw.id)}
-                          className="text-slate-500 hover:text-red-400 transition-colors"
-                          title="Delete Policy"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
+                      {isAdmin && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            aria-label={`Edit framework ${fw.name}`}
+                            onClick={() => handleStartEdit(fw)}
+                            className="text-slate-400 hover:text-white transition-colors"
+                            title="Edit Policy"
+                          >
+                            <Edit3 className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Delete framework ${fw.name}`}
+                            onClick={() => setDeleteTarget(fw)}
+                            className="text-slate-500 hover:text-red-400 transition-colors"
+                            title="Delete Policy"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))
@@ -383,6 +405,22 @@ export default function PolicyBuilderPage() {
         </div>
 
       </div>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={`Delete Policy Framework #${deleteTarget?.id ?? ""}?`}
+        description={
+          deleteTarget
+            ? `Permanently delete "${deleteTarget.name}"? Existing audit scorecards are preserved, but future audits cannot select this policy.`
+            : ""
+        }
+        confirmLabel="Delete Framework"
+        busy={deleting}
+        onCancel={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   );
 }

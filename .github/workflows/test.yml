@@ -34,12 +34,16 @@ jobs:
           CELERY_ALWAYS_EAGER: "True"
           JWT_SECRET: ci_test_secret_key_12345
         run: |
-          pytest tests/test_security_and_unit.py -v
-          pytest tests/test_integration.py -v
-          pytest tests/test_advanced_features.py -v
-          pytest tests/test_ocr_chat.py -v
-          pytest tests/test_polish.py -v
-          pytest tests/test_scheduler_exports.py -v
+          rm -f *.db
+          alembic upgrade head
+          alembic downgrade base
+          rm -f *.db
+          pytest tests/test_security_and_unit.py --cov=app -v
+          pytest tests/test_integration.py --cov=app --cov-append -v
+          pytest tests/test_advanced_features.py --cov=app --cov-append -v
+          pytest tests/test_ocr_chat.py --cov=app --cov-append -v
+          pytest tests/test_polish.py --cov=app --cov-append -v
+          pytest tests/test_scheduler_exports.py --cov=app --cov-append --cov-report=term-missing -v
 
   docker-build-check:
     name: Docker Compose & Image Build Check
@@ -49,11 +53,22 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Validate Docker Compose config
-        run: docker compose config -q
+      - name: Validate Docker Compose config (dev + prod)
+        env:
+          POSTGRES_PASSWORD: ci_prod_pg_password_123456
+          JWT_SECRET: ci_prod_jwt_secret_12345678901234567890
+          METRICS_TOKEN: ci_prod_metrics_token_123
+          CORS_ORIGINS: https://himanshush31.github.io
+          FLOWER_BASIC_AUTH: admin:ci_flower_secret_123
+        run: |
+          docker compose config -q
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
 
       - name: Build backend API image
         run: docker build -t aegispact-api:ci -f backend/Dockerfile backend
+
+      - name: Build backend worker image
+        run: docker build -t aegispact-worker:ci -f backend/Dockerfile.worker backend
 
       - name: Build frontend static image
         run: docker build -t aegispact-frontend:ci -f frontend/Dockerfile frontend
@@ -86,6 +101,10 @@ jobs:
         env:
           ESLINT_NO_DEV_WARNINGS: "1"
         run: npm run lint -- --max-warnings 0
+
+      - name: Run frontend unit tests
+        working-directory: frontend
+        run: npm test
 
       - name: Verify static export build
         working-directory: frontend
@@ -128,10 +147,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
-      - name: Run unit and security suite against PostgreSQL 15
+      - name: Run Alembic and security/integration suite against PostgreSQL 15
         working-directory: backend
         env:
           DATABASE_URL: postgresql+asyncpg://postgres:password123@localhost:5432/contract_auditor
           CELERY_ALWAYS_EAGER: "True"
           JWT_SECRET: ci_test_secret_key_12345
-        run: pytest tests/test_security_and_unit.py -v
+        run: |
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+          pytest tests/test_security_and_unit.py -v

@@ -1,26 +1,32 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  Shield, Upload, FileText, CheckCircle2,
+  Shield, Upload, FileText,
   Clock, Database, ArrowRight, BookOpen, BarChart3,
   Activity, Play, UserCheck, LogOut, Menu, X,
-  Loader2, AlertCircle, RefreshCw, UploadCloud, XCircle,
+  Loader2, RefreshCw,
   Search, GitCompare, MessageSquare, Download, Trash2, Users,
-  Eye, RotateCcw, TrendingUp
+  Eye, RotateCcw, TrendingUp, ChevronLeft, ChevronRight, ChevronDown
 } from "lucide-react";
 
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
+import { useDialogFocus } from "@/lib/useDialogFocus";
 import { StatCardSkeleton, DocumentRowSkeleton, TableRowSkeleton } from "@/lib/skeletons";
+import { DropZone } from "@/components/DropZone";
+import { ProgressStream } from "@/components/ProgressStream";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
   DemoStore, documentsApi, frameworksApi, auditsApi, healthApi, parseUtcDate,
   type Document, type Framework, type AuditJob
 } from "@/lib/api";
 
 // ─── Helpers ─────────────────────────────────────────────
+
+const PAGE_SIZE = 15;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -53,162 +59,19 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
-// ─── Drag-and-Drop Upload Zone ────────────────────────────
-
-function DropZone({
-  onUpload,
-  isUploading,
-  uploadProgress,
-}: {
-  onUpload: (file: File) => void;
-  isUploading: boolean;
-  uploadProgress: number;
-}) {
-  const [isDragging, setIsDragging] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-    const file = e.dataTransfer.files[0];
-    if (file) onUpload(file);
-  }, [onUpload]);
-
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) onUpload(file);
-  };
-
-  return (
-    <div
-      onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
-      onDragLeave={() => setIsDragging(false)}
-      onDrop={handleDrop}
-      onClick={() => !isUploading && inputRef.current?.click()}
-      className={`relative flex flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed p-8 text-center cursor-pointer transition-all duration-200 ${
-        isDragging
-          ? "border-indigo-400 bg-indigo-950/20 scale-[1.01]"
-          : "border-slate-800 bg-slate-900/20 hover:border-indigo-700 hover:bg-indigo-950/10"
-      } ${isUploading ? "pointer-events-none" : ""}`}
-    >
-      <label htmlFor="contract-file-input" className="sr-only">
-        Upload contract file (PDF, DOCX, or TXT)
-      </label>
-      <input
-        id="contract-file-input"
-        ref={inputRef}
-        aria-label="Upload contract file (PDF, DOCX, or TXT)"
-        type="file"
-        accept=".pdf,.docx,.txt"
-        className="hidden"
-        onChange={handleChange}
-      />
-
-      {isUploading ? (
-        <>
-          <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
-          <div className="w-full max-w-xs">
-            <div className="flex justify-between text-xs text-slate-400 mb-1.5">
-              <span>Uploading & parsing layout...</span>
-              <span className="font-semibold text-white">{uploadProgress}%</span>
-            </div>
-            <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-all duration-300"
-                style={{ width: `${uploadProgress}%` }}
-              />
-            </div>
-          </div>
-        </>
-      ) : (
-        <>
-          <div className="flex h-14 w-14 items-center justify-center rounded-xl bg-indigo-950/50 border border-indigo-900/30">
-            <UploadCloud className="h-7 w-7 text-indigo-400" />
-          </div>
-          <div>
-            <p className="text-sm font-semibold text-slate-200">
-              Drop a contract file here
-            </p>
-            <p className="text-xs text-slate-500 mt-1">
-              PDF, DOCX, or TXT — max 50 MB
-            </p>
-          </div>
-          <span className="text-xs text-indigo-400 font-semibold border border-indigo-900/30 bg-indigo-950/20 rounded-lg px-3 py-1">
-            Browse files
-          </span>
-        </>
-      )}
-    </div>
-  );
-}
-
-// ─── Live Progress Steps ──────────────────────────────────
-
-function ProgressStream({
-  jobId,
-  onComplete,
-  onError,
-}: {
-  jobId: number;
-  onComplete: () => void;
-  onError: () => void;
-}) {
-  const [steps, setSteps] = useState<Array<{ message: string; step: number; total: number }>>([]);
-  const [done, setDone] = useState(false);
-  const onCompleteRef = useRef(onComplete);
-  const onErrorRef = useRef(onError);
-  onCompleteRef.current = onComplete;
-  onErrorRef.current = onError;
-
-  useEffect(() => {
-    const es = auditsApi.streamProgress(
-      jobId,
-      (data) => {
-        setSteps((prev) => [...prev.filter((s) => s.step !== data.step), data]);
-        if (data.done) {
-          setDone(true);
-        }
-      },
-      () => onCompleteRef.current(),
-      () => onErrorRef.current()
-    );
-    return () => es.close();
-  }, [jobId]);
-
-  if (steps.length === 0) return (
-    <div className="flex items-center gap-2 text-xs text-slate-400">
-      <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
-      Connecting to audit stream...
-    </div>
-  );
-
-  return (
-    <div className="space-y-1.5">
-      {steps.map((s) => (
-        <div key={s.step} className="flex items-center gap-2 text-xs">
-          {done || s.step < steps.length ? (
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-          ) : (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400 shrink-0" />
-          )}
-          <span className={done || s.step < steps.length ? "text-slate-400" : "text-slate-200 font-medium"}>
-            {s.message}
-          </span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 // ─── Main Dashboard ───────────────────────────────────────
 
 export default function Dashboard() {
   const router = useRouter();
-  const { isAuthenticated, isDemo, isLoading: authLoading, logout } = useAuth();
+  const { user, isAuthenticated, isDemo, isLoading: authLoading, logout } = useAuth();
   const { success: toastSuccess, error: toastError, info: toastInfo } = useToast();
+  const effectiveRole = user?.role || (user?.is_admin ? "ADMIN" : undefined);
+  const canWrite = Boolean(user && effectiveRole !== "VIEWER");
+  const isAdmin = Boolean(user && (user.is_admin || effectiveRole === "ADMIN"));
 
   const [currentView, setCurrentView] = useState<"dashboard" | "contracts" | "frameworks" | "ragas">("dashboard");
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // API data
   const [documents, setDocuments] = useState<Document[]>([]);
@@ -217,22 +80,49 @@ export default function Dashboard() {
   const [apiStatus, setApiStatus] = useState<"online" | "degraded" | "offline">("online");
   const [apiLoading, setApiLoading] = useState(true);
 
-  // Upload state
+  // Upload state & timer refs for safe unmount cleanup
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const uploadIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const uploadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Audit state
+  // Audit trigger & stream state (isAuditing derived cleanly from activeJobIds)
   const [selectedDocIds, setSelectedDocIds] = useState<number[]>([]);
   const [selectedFwId, setSelectedFwId] = useState<number | "">("");
   const [activeJobIds, setActiveJobIds] = useState<number[]>([]);
-  const [isAuditing, setIsAuditing] = useState(false);
+  const isAuditing = activeJobIds.length > 0;
 
-  // Search, Filter & Document Manifest Modal state
+  // Filters, pagination & modal state
   const [jobSearch, setJobSearch] = useState("");
   const [jobStatusFilter, setJobStatusFilter] = useState<"ALL" | "COMPLETED" | "PROCESSING" | "PENDING" | "FAILED">("ALL");
+  const [jobPage, setJobPage] = useState(1);
   const [docSearch, setDocSearch] = useState("");
   const [inspectDoc, setInspectDoc] = useState<Document | null>(null);
   const [inspectLoading, setInspectLoading] = useState(false);
+  const inspectReqRef = useRef(0);
+  const inspectDialogRef = useRef<HTMLDivElement>(null);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  useDialogFocus(Boolean(inspectLoading || inspectDoc), inspectDialogRef);
+
+  const closeInspectModal = useCallback(() => {
+    inspectReqRef.current += 1;
+    setInspectLoading(false);
+    setInspectDoc(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (uploadIntervalRef.current) clearInterval(uploadIntervalRef.current);
+      if (uploadTimeoutRef.current) clearTimeout(uploadTimeoutRef.current);
+    };
+  }, []);
 
   // Auth guard
   useEffect(() => {
@@ -240,6 +130,24 @@ export default function Dashboard() {
       router.push("/login");
     }
   }, [authLoading, isAuthenticated, router]);
+
+  // Escape key handler for manifest viewer, mobile sidebar, and mobile header menu
+  useEffect(() => {
+    if (!inspectDoc && !inspectLoading && !sidebarOpen && !mobileNavOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (inspectDoc || inspectLoading) {
+          closeInspectModal();
+        } else if (mobileNavOpen) {
+          setMobileNavOpen(false);
+        } else if (sidebarOpen) {
+          setSidebarOpen(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [inspectDoc, inspectLoading, sidebarOpen, mobileNavOpen, closeInspectModal]);
 
   // Load API data
   const loadData = useCallback(async () => {
@@ -249,12 +157,18 @@ export default function Dashboard() {
       const [docs, fws, auditJobs, health] = await Promise.all([
         documentsApi.listAll(),
         frameworksApi.listAll(),
-        auditsApi.list(),
+        auditsApi.listAll(),
         healthApi.check().catch(() => null),
       ]);
       setDocuments(docs);
       setFrameworks(fws);
       setJobs(auditJobs);
+      const inFlight = auditJobs
+        .filter((j) => j.status === "PENDING" || j.status === "PROCESSING")
+        .map((j) => j.id);
+      if (inFlight.length > 0) {
+        setActiveJobIds((prev) => Array.from(new Set([...prev, ...inFlight])));
+      }
       if (!health) {
         setApiStatus("offline");
       } else {
@@ -285,28 +199,46 @@ export default function Dashboard() {
     return () => clearInterval(timer);
   }, [isAuthenticated, hasPendingDocs]);
 
-  // Handle real file upload
+  // Handle real file upload with clean timer cancellation & ID reconciliation
   const handleFileUpload = useCallback(async (file: File) => {
+    if (uploadIntervalRef.current) clearInterval(uploadIntervalRef.current);
+    if (uploadTimeoutRef.current) clearTimeout(uploadTimeoutRef.current);
     setIsUploading(true);
     setUploadProgress(10);
-    const interval = setInterval(() => {
+    uploadIntervalRef.current = setInterval(() => {
       setUploadProgress((p) => Math.min(p + 12, 85));
     }, 300);
     try {
       const doc = await documentsApi.upload(file);
-      clearInterval(interval);
+      if (uploadIntervalRef.current) {
+        clearInterval(uploadIntervalRef.current);
+        uploadIntervalRef.current = null;
+      }
       setUploadProgress(100);
-      setTimeout(() => {
-        setDocuments((prev) => [doc, ...prev]);
+      uploadTimeoutRef.current = setTimeout(() => {
+        uploadTimeoutRef.current = null;
+        setDocuments((prev) =>
+          prev.some((d) => d.id === doc.id)
+            ? prev.map((d) => (d.id === doc.id ? doc : d))
+            : [doc, ...prev]
+        );
         setIsUploading(false);
         setUploadProgress(0);
         if (doc.status === "COMPLETED") {
-          setSelectedDocIds((prev) => [...prev, doc.id]);
+          setSelectedDocIds((prev) => (prev.includes(doc.id) ? prev : [...prev, doc.id]));
         }
-        toastSuccess("Document uploaded", `"${doc.name}" is being parsed.`);
-      }, 400);
+        toastSuccess(
+          "Document uploaded",
+          doc.status === "COMPLETED"
+            ? `"${doc.name}" is parsed and ready for audit.`
+            : `"${doc.name}" is being parsed.`
+        );
+      }, 250);
     } catch (e: any) {
-      clearInterval(interval);
+      if (uploadIntervalRef.current) {
+        clearInterval(uploadIntervalRef.current);
+        uploadIntervalRef.current = null;
+      }
       setIsUploading(false);
       setUploadProgress(0);
       toastError("Upload failed", e?.message || "Only PDF, DOCX, TXT files up to 50 MB.");
@@ -316,21 +248,19 @@ export default function Dashboard() {
   // Trigger batch or single audit
   const handleTriggerAudit = useCallback(async () => {
     if (selectedDocIds.length === 0 || !selectedFwId) return;
-    setIsAuditing(true);
     try {
       if (selectedDocIds.length === 1) {
         const job = await auditsApi.run(selectedDocIds[0], Number(selectedFwId));
         setJobs((prev) => [job, ...prev]);
-        setActiveJobIds((prev) => [...prev, job.id]);
+        setActiveJobIds((prev) => (prev.includes(job.id) ? prev : [...prev, job.id]));
         toastInfo("Audit dispatched", `Job #${job.id} is running in the background.`);
       } else {
         const scheduledJobs = await auditsApi.runBatch(selectedDocIds, Number(selectedFwId));
         setJobs((prev) => [...scheduledJobs, ...prev]);
-        setActiveJobIds((prev) => [...prev, ...scheduledJobs.map((j) => j.id)]);
+        setActiveJobIds((prev) => Array.from(new Set([...prev, ...scheduledJobs.map((j) => j.id)])));
         toastSuccess("Batch audits dispatched", `Started ${scheduledJobs.length} parallel audits.`);
       }
     } catch (e: any) {
-      setIsAuditing(false);
       toastError("Audit failed to start", e?.message || "Please try again.");
     }
   }, [selectedDocIds, selectedFwId, toastInfo, toastSuccess, toastError]);
@@ -345,30 +275,22 @@ export default function Dashboard() {
         toastSuccess("Audit complete", updated.score != null ? `Compliance score: ${updated.score.toFixed(1)}%` : "View findings for details.");
       }
     } catch {}
-    
-    setActiveJobIds((prev) => {
-      const remaining = prev.filter((id) => id !== completedJobId);
-      if (remaining.length === 0) {
-        setIsAuditing(false);
-      }
-      return remaining;
-    });
+    setActiveJobIds((prev) => prev.filter((id) => id !== completedJobId));
   }, [toastSuccess, toastError]);
 
   const handleAuditStreamError = useCallback((failedJobId: number) => {
-    setActiveJobIds((prev) => {
-      const remaining = prev.filter((id) => id !== failedJobId);
-      if (remaining.length === 0) {
-        setIsAuditing(false);
-      }
-      return remaining;
-    });
+    setActiveJobIds((prev) => prev.filter((id) => id !== failedJobId));
     auditsApi.get(failedJobId)
       .then((updated) => {
         setJobs((prev) => prev.map((j) => j.id === updated.id ? updated : j));
+        if (updated.status === "FAILED") {
+          toastError("Audit failed", `Job #${updated.id} failed during processing.`);
+        }
       })
-      .catch(() => {});
-  }, []);
+      .catch(() => {
+        toastError("Stream disconnected", `Lost real-time stream for Job #${failedJobId}. Click refresh to check latest status.`);
+      });
+  }, [toastError]);
 
   const handleExportCsv = useCallback(async () => {
     try {
@@ -379,26 +301,38 @@ export default function Dashboard() {
     }
   }, [toastSuccess, toastError]);
 
-  const handleDeleteDocument = useCallback(async (docId: number, docName: string) => {
-    try {
-      await documentsApi.delete(docId);
-      setDocuments((prev) => prev.filter((d) => d.id !== docId));
-      setSelectedDocIds((prev) => prev.filter((id) => id !== docId));
-      toastSuccess("Document deleted", `"${docName}" removed.`);
-    } catch (e: any) {
-      toastError("Delete failed", e?.message || "Referenced or restricted documents cannot be deleted.");
-    }
+  const requestDeleteDocument = useCallback((docId: number, docName: string) => {
+    setConfirmState({
+      title: "Delete Contract?",
+      description: `Permanently delete "${docName}" and its indexed vectors? Unreferenced documents only.`,
+      confirmLabel: "Delete Document",
+      onConfirm: async () => {
+        try {
+          await documentsApi.delete(docId);
+          setDocuments((prev) => prev.filter((d) => d.id !== docId));
+          setSelectedDocIds((prev) => prev.filter((id) => id !== docId));
+          toastSuccess("Document deleted", `"${docName}" removed.`);
+        } catch (e: any) {
+          toastError("Delete failed", e?.message || "Referenced or restricted documents cannot be deleted.");
+        }
+      },
+    });
   }, [toastSuccess, toastError]);
 
   const handleInspectDocument = useCallback(async (docId: number) => {
+    const reqId = ++inspectReqRef.current;
     setInspectLoading(true);
     try {
       const fullDoc = await documentsApi.get(docId);
+      if (inspectReqRef.current !== reqId) return;
       setInspectDoc(fullDoc);
     } catch (e: any) {
+      if (inspectReqRef.current !== reqId) return;
       toastError("Inspect failed", e?.message || "Could not load parsed document manifest.");
     } finally {
-      setInspectLoading(false);
+      if (inspectReqRef.current === reqId) {
+        setInspectLoading(false);
+      }
     }
   }, [toastError]);
 
@@ -413,18 +347,73 @@ export default function Dashboard() {
     }
   }, [toastInfo, toastError]);
 
-  const handleDeleteAudit = useCallback(async (jobId: number) => {
-    try {
-      await auditsApi.delete(jobId);
-      setJobs((prev) => prev.filter((j) => j.id !== jobId));
-      setActiveJobIds((prev) => prev.filter((id) => id !== jobId));
-      toastSuccess("Audit deleted", `Audit job #${jobId} removed.`);
-    } catch (e: any) {
-      toastError("Delete failed", e?.message || "Administrator privileges required to delete audit jobs.");
-    }
+  const requestDeleteAudit = useCallback((jobId: number) => {
+    setConfirmState({
+      title: `Delete Audit Job #${jobId}?`,
+      description: "This permanently removes the audit scorecard and all associated rule findings.",
+      confirmLabel: "Delete Audit",
+      onConfirm: async () => {
+        try {
+          await auditsApi.delete(jobId);
+          setJobs((prev) => prev.filter((j) => j.id !== jobId));
+          setActiveJobIds((prev) => prev.filter((id) => id !== jobId));
+          toastSuccess("Audit deleted", `Audit job #${jobId} removed.`);
+        } catch (e: any) {
+          toastError("Delete failed", e?.message || "Administrator privileges required to delete audit jobs.");
+        }
+      },
+    });
   }, [toastSuccess, toastError]);
 
-  if (authLoading) {
+  const docNameMap = useMemo(() => new Map(documents.map((d) => [d.id, d.name])), [documents]);
+  const fwNameMap = useMemo(() => new Map(frameworks.map((f) => [f.id, f.name])), [frameworks]);
+
+  const filteredJobs = useMemo(() => {
+    const q = jobSearch.trim().toLowerCase();
+    return jobs.filter((job) => {
+      if (jobStatusFilter !== "ALL" && job.status !== jobStatusFilter) return false;
+      if (!q) return true;
+      const dName = (docNameMap.get(job.document_id) || "").toLowerCase();
+      const fName = (fwNameMap.get(job.framework_id) || "").toLowerCase();
+      return dName.includes(q) || fName.includes(q) || `#${job.id}`.includes(q);
+    });
+  }, [jobs, jobStatusFilter, jobSearch, docNameMap, fwNameMap]);
+
+  const totalJobPages = Math.max(1, Math.ceil(filteredJobs.length / PAGE_SIZE));
+  const safeJobPage = Math.min(jobPage, totalJobPages);
+  const paginatedJobs = useMemo(() => {
+    const start = (safeJobPage - 1) * PAGE_SIZE;
+    return filteredJobs.slice(start, start + PAGE_SIZE);
+  }, [filteredJobs, safeJobPage]);
+
+  useEffect(() => {
+    setJobPage(1);
+  }, [jobSearch, jobStatusFilter]);
+
+  const ragasMetrics = useMemo(() => {
+    const completed = jobs.filter((j) => j.eval_result != null);
+    const avg = (key: "faithfulness" | "answer_relevance" | "context_recall") =>
+      completed.length
+        ? Math.round(completed.reduce((a, j) => a + (Number(j.eval_result?.[key]) || 0), 0) / completed.length * 100)
+        : null;
+    return {
+      evaluatedJobs: completed,
+      faithfulness: avg("faithfulness"),
+      answerRelevance: avg("answer_relevance"),
+      contextRecall: avg("context_recall"),
+    };
+  }, [jobs]);
+
+  const trendSeries = useMemo(
+    () =>
+      [...jobs]
+        .filter((j) => j.status === "COMPLETED" && j.score != null)
+        .sort((a, b) => parseUtcDate(a.started_at).getTime() - parseUtcDate(b.started_at).getTime())
+        .slice(-10),
+    [jobs]
+  );
+
+  if (authLoading || !isAuthenticated) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center">
         <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
@@ -438,18 +427,19 @@ export default function Dashboard() {
       {/* Mobile overlay */}
       {sidebarOpen && (
         <div
+          aria-hidden="true"
           className="sidebar-overlay lg:hidden"
           onClick={() => setSidebarOpen(false)}
         />
       )}
 
-      {/* Sidebar — hidden on mobile, slide-over when open */}
+      {/* Sidebar */}
       <aside className={`
         fixed lg:static inset-y-0 left-0 z-50
         w-64 border-r border-slate-900 bg-slate-950 lg:bg-slate-950/80
         p-6 flex flex-col gap-8 shrink-0
         transition-transform duration-300 ease-in-out
-        ${sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}
+        ${sidebarOpen ? "translate-x-0 visible" : "-translate-x-full invisible lg:visible lg:translate-x-0"}
       `}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -465,7 +455,6 @@ export default function Dashboard() {
               </span>
             </div>
           </div>
-          {/* Close button — mobile only */}
           <button
             type="button"
             aria-label="Close navigation menu"
@@ -485,6 +474,7 @@ export default function Dashboard() {
             { id: "ragas", icon: BarChart3, label: "MLOps Quality Ragas" },
           ].map(({ id, icon: Icon, label }) => (
             <button
+              type="button"
               key={id}
               onClick={() => { setCurrentView(id as any); setSidebarOpen(false); }}
               className={`flex w-full items-center gap-3 rounded-lg px-3.5 py-2.5 text-sm font-medium transition-all text-left ${
@@ -528,12 +518,11 @@ export default function Dashboard() {
       </aside>
 
       {/* Main Content */}
-      <div className="flex-1 flex flex-col min-h-screen overflow-hidden">
+      <div className="flex-1 min-w-0 flex flex-col min-h-screen overflow-hidden">
 
         {/* Header */}
-        <header className="flex items-center justify-between border-b border-slate-900 px-4 sm:px-8 py-4 sm:py-5 shrink-0 bg-slate-950/40">
+        <header className="flex items-center justify-between gap-2 border-b border-slate-900 px-4 sm:px-8 py-4 sm:py-5 shrink-0 bg-slate-950/40 relative">
           <div className="flex items-center gap-3">
-            {/* Hamburger — mobile only */}
             <button
               type="button"
               aria-label="Open navigation menu"
@@ -557,7 +546,7 @@ export default function Dashboard() {
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-3">
+          <div className="hidden md:flex flex-wrap items-center justify-end gap-2 sm:gap-3">
             <Link
               href="/search"
               className="flex items-center gap-1.5 rounded-lg border border-slate-800 text-slate-400 hover:text-white hover:border-slate-700 px-3 py-1.5 text-xs font-semibold transition-all"
@@ -610,9 +599,67 @@ export default function Dashboard() {
                 : "border-slate-800 bg-slate-900/40 text-slate-300"
             }`}>
               <UserCheck className={`h-4 w-4 ${isDemo ? "text-indigo-400" : "text-emerald-500"}`} />
-              {isDemo ? "Demo Mode" : "Authenticated"}
+              {isDemo ? "Demo Mode" : (user?.full_name || "Authenticated")}
             </div>
           </div>
+
+          <div className="flex md:hidden items-center gap-2 shrink-0">
+            <button
+              type="button"
+              aria-label="Refresh workspace data"
+              onClick={loadData}
+              className="p-2 rounded-lg border border-slate-800 text-slate-400 hover:text-white transition-all"
+            >
+              <RefreshCw className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              aria-expanded={mobileNavOpen}
+              aria-controls="mobile-routes-menu"
+              onClick={() => setMobileNavOpen((v) => !v)}
+              className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:text-white"
+            >
+              Tools <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {mobileNavOpen && (
+            <nav
+              id="mobile-routes-menu"
+              aria-label="Workspace tools"
+              className="md:hidden absolute right-4 top-full mt-2 w-52 rounded-xl border border-slate-800 bg-slate-950 p-2 shadow-2xl z-40 space-y-1"
+            >
+              {[
+                { href: "/search", icon: Search, label: "Explorer" },
+                { href: "/frameworks-builder", icon: Shield, label: "Policies" },
+                { href: "/scheduler", icon: Clock, label: "Scheduler" },
+                { href: "/chat", icon: MessageSquare, label: "Chat" },
+                { href: "/compare", icon: GitCompare, label: "Compare" },
+                { href: "/team", icon: Users, label: "Team" },
+              ].map(({ href, icon: NavIcon, label }) => (
+                <Link
+                  key={href}
+                  href={href}
+                  onClick={() => setMobileNavOpen(false)}
+                  className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-900 hover:text-white"
+                >
+                  <NavIcon className="h-4 w-4 text-indigo-400" />
+                  {label}
+                </Link>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileNavOpen(false);
+                  handleExportCsv();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-indigo-300 hover:bg-slate-900"
+              >
+                <Download className="h-4 w-4" />
+                Export CSV
+              </button>
+            </nav>
+          )}
         </header>
 
         {isDemo && (
@@ -644,14 +691,12 @@ export default function Dashboard() {
           </div>
         )}
 
-
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-8 lg:p-10">
 
           {/* ── DASHBOARD VIEW ── */}
           {currentView === "dashboard" && (
             <div className="space-y-8">
-              {/* Stats Row */}
               <section className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
                 {apiLoading
                   ? Array.from({ length: 4 }).map((_, i) => <StatCardSkeleton key={i} />)
@@ -672,17 +717,21 @@ export default function Dashboard() {
                 ))}
               </section>
 
+              {canWrite ? (
               <div className="grid gap-8 lg:grid-cols-12">
-                {/* Upload Panel */}
                 <div className="rounded-xl border border-slate-900 bg-slate-900/20 p-6 lg:col-span-5">
                   <h2 className="text-base font-bold text-white mb-1 flex items-center gap-2">
                     <Upload className="h-5 w-5 text-indigo-400" /> Ingest New Contract
                   </h2>
                   <p className="text-xs text-slate-400 mb-5">Upload legal agreements to parse text layouts and visual tables.</p>
-                  <DropZone onUpload={handleFileUpload} isUploading={isUploading} uploadProgress={uploadProgress} />
+                  <DropZone
+                    onUpload={handleFileUpload}
+                    onValidationError={(msg) => toastError("Invalid File", msg)}
+                    isUploading={isUploading}
+                    uploadProgress={uploadProgress}
+                  />
                 </div>
 
-                {/* Audit Trigger Panel */}
                 <div className="rounded-xl border border-slate-900 bg-slate-900/20 p-6 lg:col-span-7">
                   <h2 className="text-base font-bold text-white mb-1 flex items-center gap-2">
                     <Play className="h-5 w-5 text-emerald-400" /> Initiate Compliance Audit
@@ -752,6 +801,7 @@ export default function Dashboard() {
                   </div>
 
                   <button
+                    type="button"
                     onClick={handleTriggerAudit}
                     disabled={isAuditing || selectedDocIds.length === 0 || !selectedFwId}
                     className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 transition-colors"
@@ -779,6 +829,11 @@ export default function Dashboard() {
                   )}
                 </div>
               </div>
+              ) : (
+                <div className="rounded-xl border border-slate-900 bg-slate-900/20 px-6 py-4 text-xs text-slate-400">
+                  Read-only <span className="font-semibold text-amber-300">Viewer</span> permissions: contract ingestion and new audit runs require Auditor or Administrator access.
+                </div>
+              )}
 
               {/* Jobs Table */}
               <section className="rounded-xl border border-slate-900 bg-slate-900/20 p-6">
@@ -811,101 +866,128 @@ export default function Dashboard() {
                     </select>
                   </div>
                 </div>
+
                 {apiLoading ? (
-                  <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-indigo-400" /></div>
-                ) : jobs.length === 0 ? (
-                  <div className="text-center py-12 text-slate-500 text-sm">
-                    No audit jobs yet. Upload a contract and trigger an audit above.
-                  </div>
-                ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-sm text-slate-400">
-                      <thead className="bg-slate-900/60 text-xs font-bold text-slate-300 uppercase tracking-wider">
-                        <tr>
-                          <th className="px-5 py-3.5 rounded-l-lg">Job ID</th>
-                          <th className="px-5 py-3.5">Document</th>
-                          <th className="px-5 py-3.5">Framework</th>
-                          <th className="px-5 py-3.5 text-center">Score</th>
-                          <th className="px-5 py-3.5 text-center">Status</th>
-                          <th className="px-5 py-3.5 rounded-r-lg text-right">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-900">
-                        {(() => {
-                          const docNameMap = new Map(documents.map((d) => [d.id, d.name]));
-                          const fwNameMap = new Map(frameworks.map((f) => [f.id, f.name]));
-                          const q = jobSearch.trim().toLowerCase();
-                          const filteredJobs = jobs.filter((job) => {
-                            if (jobStatusFilter !== "ALL" && job.status !== jobStatusFilter) return false;
-                            if (!q) return true;
-                            const dName = (docNameMap.get(job.document_id) || "").toLowerCase();
-                            const fName = (fwNameMap.get(job.framework_id) || "").toLowerCase();
-                            return dName.includes(q) || fName.includes(q) || `#${job.id}`.includes(q);
-                          });
-                          return filteredJobs.map((job) => (
-                          <tr key={job.id} className="hover:bg-slate-900/30 transition-colors">
-                            <td className="px-5 py-4 font-mono text-xs text-slate-500">#{job.id}</td>
-                            <td className="px-5 py-4 text-slate-300 max-w-[200px] truncate" title={docNameMap.get(job.document_id)}>
-                              <button
-                                type="button"
-                                onClick={() => handleInspectDocument(job.document_id)}
-                                className="hover:text-indigo-300 underline-offset-2 hover:underline text-left truncate max-w-full"
-                                title="Inspect parsed contract layout"
-                              >
-                                {docNameMap.get(job.document_id) || `Doc #${job.document_id}`}
-                              </button>
-                            </td>
-                            <td className="px-5 py-4 text-slate-400 max-w-[180px] truncate" title={fwNameMap.get(job.framework_id)}>
-                              {fwNameMap.get(job.framework_id) || `FW #${job.framework_id}`}
-                            </td>
-                            <td className="px-5 py-4 text-center">
-                              {job.status === "COMPLETED" && job.score != null ? (
-                                <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                                  job.score >= 80
-                                    ? "bg-emerald-950/50 text-emerald-400 border border-emerald-900/40"
-                                    : "bg-amber-950/50 text-amber-400 border border-amber-900/40"
-                                }`}>
-                                  {job.score.toFixed(1)}%
-                                </span>
-                              ) : <span className="text-slate-600">—</span>}
-                            </td>
-                            <td className="px-5 py-4 text-center"><StatusBadge status={job.status} /></td>
-                            <td className="px-5 py-4 text-right">
-                              <div className="inline-flex items-center gap-2">
-                                {(job.status === "COMPLETED" || job.status === "FAILED") && (
-                                  <button
-                                    type="button"
-                                    aria-label={`Retry audit job ${job.id}`}
-                                    onClick={() => handleRetryAudit(job.id)}
-                                    className="p-1 rounded border border-slate-800 text-slate-500 hover:text-emerald-400 hover:border-emerald-900/50 transition-colors"
-                                    title="Re-run compliance audit"
-                                  >
-                                    <RotateCcw className="h-3.5 w-3.5" />
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  aria-label={`Delete audit job ${job.id}`}
-                                  onClick={() => handleDeleteAudit(job.id)}
-                                  className="p-1 rounded border border-slate-800 text-slate-500 hover:text-rose-400 hover:border-rose-900/50 transition-colors"
-                                  title="Delete audit job (Admin only)"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                                <Link
-                                  href={`/audit?id=${job.id}`}
-                                  className="inline-flex items-center gap-1 text-xs font-bold text-indigo-400 hover:text-indigo-300 ml-1"
-                                >
-                                  Findings <ArrowRight className="h-3 w-3" />
-                                </Link>
-                              </div>
-                            </td>
-                          </tr>
-                        ));
-                        })()}
+                      <tbody>
+                        {Array.from({ length: 4 }).map((_, i) => <TableRowSkeleton key={i} cols={6} />)}
                       </tbody>
                     </table>
                   </div>
+                ) : paginatedJobs.length === 0 ? (
+                  <div className="text-center py-12 text-slate-500 text-sm">
+                    {jobs.length === 0
+                      ? "No audit jobs yet. Upload a contract and trigger an audit above."
+                      : "No audit jobs match the current filter."}
+                  </div>
+                ) : (
+                  <>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-sm text-slate-400">
+                        <thead className="bg-slate-900/60 text-xs font-bold text-slate-300 uppercase tracking-wider">
+                          <tr>
+                            <th className="px-5 py-3.5 rounded-l-lg">Job ID</th>
+                            <th className="px-5 py-3.5">Document</th>
+                            <th className="px-5 py-3.5">Framework</th>
+                            <th className="px-5 py-3.5 text-center">Score</th>
+                            <th className="px-5 py-3.5 text-center">Status</th>
+                            <th className="px-5 py-3.5 rounded-r-lg text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-900">
+                          {paginatedJobs.map((job) => (
+                            <tr key={job.id} className="hover:bg-slate-900/30 transition-colors">
+                              <td className="px-5 py-4 font-mono text-xs text-slate-500">#{job.id}</td>
+                              <td className="px-5 py-4 text-slate-300 max-w-[200px] truncate" title={docNameMap.get(job.document_id)}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleInspectDocument(job.document_id)}
+                                  className="hover:text-indigo-300 underline-offset-2 hover:underline text-left truncate max-w-full"
+                                  title="Inspect parsed contract layout"
+                                >
+                                  {docNameMap.get(job.document_id) || `Doc #${job.document_id}`}
+                                </button>
+                              </td>
+                              <td className="px-5 py-4 text-slate-400 max-w-[180px] truncate" title={fwNameMap.get(job.framework_id)}>
+                                {fwNameMap.get(job.framework_id) || `FW #${job.framework_id}`}
+                              </td>
+                              <td className="px-5 py-4 text-center">
+                                {job.status === "COMPLETED" && job.score != null ? (
+                                  <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                                    job.score >= 80
+                                      ? "bg-emerald-950/50 text-emerald-400 border border-emerald-900/40"
+                                      : "bg-amber-950/50 text-amber-400 border border-amber-900/40"
+                                  }`}>
+                                    {job.score.toFixed(1)}%
+                                  </span>
+                                ) : <span className="text-slate-600">—</span>}
+                              </td>
+                              <td className="px-5 py-4 text-center"><StatusBadge status={job.status} /></td>
+                              <td className="px-5 py-4 text-right">
+                                <div className="inline-flex items-center gap-2">
+                                  {canWrite && (job.status === "COMPLETED" || job.status === "FAILED") && (
+                                    <button
+                                      type="button"
+                                      aria-label={`Retry audit job ${job.id}`}
+                                      onClick={() => handleRetryAudit(job.id)}
+                                      className="p-1 rounded border border-slate-800 text-slate-500 hover:text-emerald-400 hover:border-emerald-900/50 transition-colors"
+                                      title="Re-run compliance audit"
+                                    >
+                                      <RotateCcw className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                  {isAdmin && (
+                                    <button
+                                      type="button"
+                                      aria-label={`Delete audit job ${job.id}`}
+                                      onClick={() => requestDeleteAudit(job.id)}
+                                      className="p-1 rounded border border-slate-800 text-slate-500 hover:text-rose-400 hover:border-rose-900/50 transition-colors"
+                                      title="Delete audit job (Admin only)"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                  <Link
+                                    href={`/audit?id=${job.id}`}
+                                    className="inline-flex items-center gap-1 text-xs font-bold text-indigo-400 hover:text-indigo-300 ml-1"
+                                  >
+                                    Findings <ArrowRight className="h-3 w-3" />
+                                  </Link>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {totalJobPages > 1 && (
+                      <div className="flex items-center justify-between pt-4 mt-4 border-t border-slate-900 text-xs text-slate-400">
+                        <span>
+                          Page {safeJobPage} of {totalJobPages} ({filteredJobs.length} jobs)
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={safeJobPage <= 1}
+                            onClick={() => setJobPage((p) => Math.max(1, p - 1))}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-800 px-2.5 py-1 hover:border-slate-700 hover:text-white disabled:opacity-40 transition-colors"
+                          >
+                            <ChevronLeft className="h-3.5 w-3.5" /> Prev
+                          </button>
+                          <button
+                            type="button"
+                            disabled={safeJobPage >= totalJobPages}
+                            onClick={() => setJobPage((p) => Math.min(totalJobPages, p + 1))}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-800 px-2.5 py-1 hover:border-slate-700 hover:text-white disabled:opacity-40 transition-colors"
+                          >
+                            Next <ChevronRight className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </section>
             </div>
@@ -932,7 +1014,9 @@ export default function Dashboard() {
                 </div>
               </div>
               {apiLoading ? (
-                <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-indigo-400" /></div>
+                <div className="space-y-3">
+                  {Array.from({ length: 3 }).map((_, i) => <DocumentRowSkeleton key={i} />)}
+                </div>
               ) : documents.length === 0 ? (
                 <div className="text-center py-12 text-slate-500 text-sm">No contracts ingested yet.</div>
               ) : (
@@ -962,15 +1046,17 @@ export default function Dashboard() {
                       >
                         <Eye className="h-4 w-4" />
                       </button>
-                      <button
-                        type="button"
-                        aria-label={`Delete ${doc.name}`}
-                        onClick={() => handleDeleteDocument(doc.id, doc.name)}
-                        className="p-1.5 rounded-lg border border-slate-800 text-slate-500 hover:text-rose-400 hover:border-rose-900/50 transition-colors"
-                        title="Delete unreferenced document (Admin only)"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          aria-label={`Delete ${doc.name}`}
+                          onClick={() => requestDeleteDocument(doc.id, doc.name)}
+                          className="p-1.5 rounded-lg border border-slate-800 text-slate-500 hover:text-rose-400 hover:border-rose-900/50 transition-colors"
+                          title="Delete unreferenced document (Admin only)"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))
@@ -1020,28 +1106,21 @@ export default function Dashboard() {
                   <BarChart3 className="h-5 w-5 text-indigo-400" /> Ragas Evaluation Averages
                 </h3>
                 <div className="grid gap-6 sm:grid-cols-3">
-                  {(() => {
-                    const completed = jobs.filter((j) => j.eval_result != null);
-                    const avg = (key: "faithfulness" | "answer_relevance" | "context_recall") =>
-                      completed.length
-                        ? Math.round(completed.reduce((a, j) => a + (Number(j.eval_result?.[key]) || 0), 0) / completed.length * 100)
-                        : null;
-                    return [
-                      { label: "Faithfulness", val: avg("faithfulness"), textClass: "text-emerald-400", barClass: "bg-emerald-500" },
-                      { label: "Answer Relevance", val: avg("answer_relevance"), textClass: "text-indigo-400", barClass: "bg-indigo-500" },
-                      { label: "Context Recall", val: avg("context_recall"), textClass: "text-amber-400", barClass: "bg-amber-500" },
-                    ].map(({ label, val, textClass, barClass }) => (
-                      <div key={label} className="p-4 border border-slate-900 rounded-lg bg-slate-950/20 text-center">
-                        <p className="text-xs text-slate-400">{label}</p>
-                        <h4 className={`text-2xl font-bold ${textClass} mt-1`}>
-                          {val != null ? `${val}%` : "—"}
-                        </h4>
-                        <div className="h-1 w-full bg-slate-900 rounded-full overflow-hidden mt-3">
-                          <div className={`h-full ${barClass}`} style={{ width: val ? `${val}%` : "0%" }} />
-                        </div>
+                  {[
+                    { label: "Faithfulness", val: ragasMetrics.faithfulness, textClass: "text-emerald-400", barClass: "bg-emerald-500" },
+                    { label: "Answer Relevance", val: ragasMetrics.answerRelevance, textClass: "text-indigo-400", barClass: "bg-indigo-500" },
+                    { label: "Context Recall", val: ragasMetrics.contextRecall, textClass: "text-amber-400", barClass: "bg-amber-500" },
+                  ].map(({ label, val, textClass, barClass }) => (
+                    <div key={label} className="p-4 border border-slate-900 rounded-lg bg-slate-950/20 text-center">
+                      <p className="text-xs text-slate-400">{label}</p>
+                      <h4 className={`text-2xl font-bold ${textClass} mt-1`}>
+                        {val != null ? `${val}%` : "—"}
+                      </h4>
+                      <div className="h-1 w-full bg-slate-900 rounded-full overflow-hidden mt-3">
+                        <div className={`h-full ${barClass}`} style={{ width: val ? `${val}%` : "0%" }} />
                       </div>
-                    ));
-                  })()}
+                    </div>
+                  ))}
                 </div>
               </div>
 
@@ -1049,20 +1128,15 @@ export default function Dashboard() {
                 <h3 className="text-sm font-bold text-white flex items-center gap-2 pb-3 border-b border-slate-900 mb-4">
                   <TrendingUp className="h-4 w-4 text-emerald-400" /> Compliance Score Trend
                 </h3>
-                {(() => {
-                  const series = [...jobs]
-                    .filter((j) => j.status === "COMPLETED" && j.score != null)
-                    .sort((a, b) => parseUtcDate(a.started_at).getTime() - parseUtcDate(b.started_at).getTime())
-                    .slice(-10);
-                  if (series.length === 0) {
-                    return <p className="text-slate-500 text-sm text-center py-6">Complete audits to visualize compliance score history.</p>;
-                  }
+                {trendSeries.length === 0 ? (
+                  <p className="text-slate-500 text-sm text-center py-6">Complete audits to visualize compliance score history.</p>
+                ) : (() => {
                   const width = 640;
                   const height = 140;
                   const padX = 28;
                   const padY = 18;
-                  const points = series.map((j, idx) => {
-                    const x = series.length === 1 ? width / 2 : padX + (idx * (width - padX * 2)) / (series.length - 1);
+                  const points = trendSeries.map((j, idx) => {
+                    const x = trendSeries.length === 1 ? width / 2 : padX + (idx * (width - padX * 2)) / (trendSeries.length - 1);
                     const scoreVal = Math.max(0, Math.min(100, j.score ?? 0));
                     const y = height - padY - (scoreVal / 100) * (height - padY * 2);
                     return { x, y, job: j, scoreVal };
@@ -1097,11 +1171,11 @@ export default function Dashboard() {
                 <h3 className="text-sm font-bold text-white flex items-center gap-2 pb-3 border-b border-slate-900 mb-4">
                   <Activity className="h-4 w-4 text-indigo-400" /> Per-Job Ragas Breakdown
                 </h3>
-                {jobs.filter((j) => j.eval_result != null).length === 0 ? (
+                {ragasMetrics.evaluatedJobs.length === 0 ? (
                   <p className="text-slate-500 text-sm text-center py-8">No evaluated jobs yet.</p>
                 ) : (
                   <div className="space-y-3">
-                    {jobs.filter((j) => j.eval_result != null).map((job) => (
+                    {ragasMetrics.evaluatedJobs.map((job) => (
                       <div key={job.id} className="flex items-center justify-between p-3 border border-slate-900 rounded-lg text-xs">
                         <span className="text-slate-400 font-mono">Job #{job.id}</span>
                         <div className="flex gap-4 text-slate-300">
@@ -1120,13 +1194,44 @@ export default function Dashboard() {
         </div>
       </div>
 
+      {/* Confirmation Modal */}
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ""}
+        description={confirmState?.description || ""}
+        confirmLabel={confirmState?.confirmLabel || "Confirm"}
+        busy={confirmBusy}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={async () => {
+          if (!confirmState) return;
+          setConfirmBusy(true);
+          try {
+            await confirmState.onConfirm();
+          } finally {
+            setConfirmBusy(false);
+            setConfirmState(null);
+          }
+        }}
+      />
+
       {/* Parsed Document Manifest Viewer Modal */}
       {(inspectLoading || inspectDoc) && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-          <div className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-2xl border border-slate-800 bg-slate-950 shadow-2xl overflow-hidden">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="manifest-viewer-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          onClick={closeInspectModal}
+        >
+          <div
+            ref={inspectDialogRef}
+            tabIndex={-1}
+            className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-2xl border border-slate-800 bg-slate-950 shadow-2xl overflow-hidden focus:outline-none"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
               <div>
-                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <h3 id="manifest-viewer-title" className="text-sm font-bold text-white flex items-center gap-2">
                   <FileText className="h-4 w-4 text-indigo-400" />
                   {inspectDoc ? inspectDoc.name : "Loading document manifest..."}
                 </h3>
@@ -1139,7 +1244,7 @@ export default function Dashboard() {
               <button
                 type="button"
                 aria-label="Close document preview"
-                onClick={() => setInspectDoc(null)}
+                onClick={closeInspectModal}
                 className="rounded-lg border border-slate-800 p-1.5 text-slate-400 hover:text-white transition-colors"
               >
                 <X className="h-4 w-4" />

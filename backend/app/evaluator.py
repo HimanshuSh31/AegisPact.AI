@@ -49,6 +49,7 @@ class AuditEvaluator:
             ground_truths = ["Explicit contract compliance details." for _ in questions]
 
         try:
+            import asyncio
             from datasets import Dataset
             from ragas import evaluate
             from ragas.metrics import faithfulness, answer_relevance, context_recall
@@ -61,9 +62,10 @@ class AuditEvaluator:
             }
             dataset = Dataset.from_dict(eval_dict)
 
-            result = evaluate(
+            result = await asyncio.to_thread(
+                evaluate,
                 dataset=dataset,
-                metrics=[faithfulness, answer_relevance, context_recall]
+                metrics=[faithfulness, answer_relevance, context_recall],
             )
 
             scores: Dict[str, Any] = {

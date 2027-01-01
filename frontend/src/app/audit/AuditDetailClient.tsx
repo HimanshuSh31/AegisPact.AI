@@ -1,17 +1,23 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
+import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import {
   Shield, CheckCircle2, XCircle, AlertTriangle,
   MinusCircle, BarChart3, FileText, Clock, Loader2,
-  Activity, BookOpen, ChevronDown, ChevronUp
+  BookOpen, ChevronDown, ChevronUp, Eye, History, X
 } from "lucide-react";
-import { auditsApi, documentsApi, frameworksApi, parseUtcDate, type AuditJob, type AuditFinding, type Document, type Framework } from "@/lib/api";
+import {
+  auditsApi, documentsApi, frameworksApi, parseUtcDate,
+  type AuditJob, type AuditFinding, type Document, type Framework,
+  type OverrideHistoryEntry, type DocumentPageLayout
+} from "@/lib/api";
 import { SubpageHeader } from "@/components/SubpageHeader";
 import { useAuth } from "@/lib/auth";
 import { AuditHeaderSkeleton, FindingCardSkeleton } from "@/lib/skeletons";
 import { useToast } from "@/lib/toast";
+import { useDialogFocus } from "@/lib/useDialogFocus";
 
 // ─── Verdict config ───────────────────────────────────────
 
@@ -53,16 +59,60 @@ const VERDICT: Record<string, { label: string; icon: React.ReactNode; pill: stri
   },
 };
 
+function renderHighlightedText(fullText: string, clause: string | null): React.ReactNode {
+  if (!clause || !clause.trim()) return fullText;
+  const snippet = clause.trim();
+  const idx = fullText.toLowerCase().indexOf(snippet.toLowerCase());
+  if (idx === -1) {
+    const words = snippet.split(/\s+/).filter((w) => w.length > 4).slice(0, 4);
+    if (words.length === 0) return fullText;
+    const escaped = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const regex = new RegExp(`(${escaped.join("|")})`, "gi");
+    const parts = fullText.split(regex);
+    return parts.map((part, i) =>
+      i % 2 === 1 ? (
+        <mark key={i} className="bg-amber-500/30 text-amber-100 px-0.5 rounded">
+          {part}
+        </mark>
+      ) : (
+        <React.Fragment key={i}>{part}</React.Fragment>
+      )
+    );
+  }
+  const before = fullText.slice(0, idx);
+  const match = fullText.slice(idx, idx + snippet.length);
+  const after = fullText.slice(idx + snippet.length);
+  return (
+    <>
+      {before}
+      <mark className="bg-indigo-500/35 text-white px-1 py-0.5 rounded border border-indigo-400/50">
+        {match}
+      </mark>
+      {after}
+    </>
+  );
+}
+
 // ─── Finding Card ─────────────────────────────────────────
 
-function FindingCard({ finding, onOverride }: { finding: AuditFinding; onOverride: (f: AuditFinding) => void }) {
+function FindingCard({
+  finding,
+  canOverride,
+  onOverride,
+  onInspectPage,
+}: {
+  finding: AuditFinding;
+  canOverride: boolean;
+  onOverride: (f: AuditFinding) => void;
+  onInspectPage: (pageNumber: number, clauseText: string | null) => void;
+}) {
   const [expanded, setExpanded] = useState(false);
   const v = VERDICT[finding.verdict] ?? VERDICT.NOT_APPLICABLE;
 
   return (
     <div className="rounded-xl border border-slate-900 bg-slate-900/20 overflow-hidden transition-all hover:border-slate-800">
-      {/* Header row */}
       <button
+        type="button"
         className="w-full flex items-center justify-between gap-4 px-5 py-4 text-left hover:bg-slate-900/30 transition-colors"
         onClick={() => setExpanded(!expanded)}
       >
@@ -86,43 +136,56 @@ function FindingCard({ finding, onOverride }: { finding: AuditFinding; onOverrid
         </div>
       </button>
 
-      {/* Expanded detail */}
       {expanded && (
         <div className="px-5 pb-5 space-y-4 border-t border-slate-900/60 pt-4">
           {finding.clause_text && (
             <div>
-              <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-2">
-                📋 Cited Contract Clause
-              </p>
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                  Cited Contract Clause
+                </p>
+                {finding.page_number != null && (
+                  <button
+                    type="button"
+                    onClick={() => onInspectPage(finding.page_number!, finding.clause_text)}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-400 hover:text-indigo-300 transition-colors"
+                  >
+                    <Eye className="h-3 w-3" /> Highlight on Page {finding.page_number}
+                  </button>
+                )}
+              </div>
               <blockquote className="border-l-2 border-indigo-600/50 bg-indigo-950/10 rounded-r-lg px-4 py-3 text-sm text-slate-300 italic leading-relaxed">
-                "{finding.clause_text}"
+                &ldquo;{finding.clause_text}&rdquo;
               </blockquote>
             </div>
           )}
           <div>
             <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-2">
-              🤖 AI Compliance Reasoning
+              AI Compliance Reasoning
             </p>
             <p className="text-sm text-slate-300 leading-relaxed">{finding.explanation}</p>
           </div>
-          
+
           {finding.is_overridden && (
             <div className="rounded-lg bg-orange-950/20 border border-orange-900/30 p-4 text-xs text-orange-300 leading-relaxed">
-              <span className="font-bold">⚠️ Human Auditor Override Applied:</span> Verdict manually updated to <b>{finding.overridden_status}</b>.
+              <span className="font-bold">Human Auditor Override Applied:</span> Verdict manually updated to <b>{finding.overridden_status}</b>.
               {finding.overridden_explanation && (
-                <p className="mt-1 text-slate-400 font-sans italic">"Justification: {finding.overridden_explanation}"</p>
+                <p className="mt-1 text-slate-400 font-sans italic">&ldquo;Justification: {finding.overridden_explanation}&rdquo;</p>
               )}
             </div>
           )}
 
-          <div className="flex justify-end pt-2">
-            <button
-              onClick={() => onOverride(finding)}
-              className="text-xs font-bold text-orange-400 hover:text-orange-300 transition-colors flex items-center gap-1 border border-orange-900/30 rounded-lg px-2.5 py-1 bg-orange-950/10"
-            >
-              Override Verdict
-            </button>
-          </div>
+          {canOverride && (
+            <div className="flex justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => onOverride(finding)}
+                className="text-xs font-bold text-orange-400 hover:text-orange-300 transition-colors flex items-center gap-1 border border-orange-900/30 rounded-lg px-2.5 py-1 bg-orange-950/10"
+              >
+                Override Verdict
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -182,31 +245,65 @@ function RagasBar({ label, value }: { label: string; value: number }) {
 export default function AuditDetailClient() {
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   const { error: toastError, success: toastSuccess } = useToast();
 
   const rawId = searchParams.get("id");
   const jobId = rawId ? Number(rawId) : NaN;
   const isValidJobId = Number.isInteger(jobId) && jobId > 0;
 
-  const [job, setJob]           = useState<AuditJob | null>(null);
+  const [job, setJob] = useState<AuditJob | null>(null);
   const [findings, setFindings] = useState<AuditFinding[]>([]);
+  const [overrideHistory, setOverrideHistory] = useState<OverrideHistoryEntry[]>([]);
   const [document, setDocument] = useState<Document | null>(null);
   const [framework, setFramework] = useState<Framework | null>(null);
-  const [loading, setLoading]   = useState(true);
+  const [loading, setLoading] = useState(true);
 
   const [filter, setFilter] = useState<"ALL" | "COMPLIANT" | "NON_COMPLIANT" | "WARNING" | "NOT_APPLICABLE">("ALL");
 
-  // Override State
+  // Override modal state
   const [activeOverrideFinding, setActiveOverrideFinding] = useState<AuditFinding | null>(null);
   const [overrideVerdict, setOverrideVerdict] = useState<string>("COMPLIANT");
   const [overrideExplanation, setOverrideExplanation] = useState<string>("");
   const [savingOverride, setSavingOverride] = useState<boolean>(false);
   const [downloadingPDF, setDownloadingPDF] = useState<boolean>(false);
 
+  // Page layout clause viewer modal state
+  const [pagePreview, setPagePreview] = useState<{ data: DocumentPageLayout; highlightClause: string | null } | null>(null);
+  const [loadingPagePreview, setLoadingPagePreview] = useState(false);
+  const pagePreviewReqRef = useRef(0);
+  const overrideDialogRef = useRef<HTMLDivElement>(null);
+  const pagePreviewDialogRef = useRef<HTMLDivElement>(null);
+
+  useDialogFocus(Boolean(activeOverrideFinding), overrideDialogRef);
+  useDialogFocus(Boolean(loadingPagePreview || pagePreview), pagePreviewDialogRef);
+
+  const closePagePreview = useCallback(() => {
+    pagePreviewReqRef.current += 1;
+    setLoadingPagePreview(false);
+    setPagePreview(null);
+  }, []);
+
   useEffect(() => {
     if (!authLoading && !isAuthenticated) router.push("/login");
   }, [authLoading, isAuthenticated, router]);
+
+  // Escape-key modal close
+  useEffect(() => {
+    if (!activeOverrideFinding && !pagePreview && !loadingPagePreview) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (activeOverrideFinding && !savingOverride) {
+          setActiveOverrideFinding(null);
+          setOverrideExplanation("");
+        } else if (pagePreview || loadingPagePreview) {
+          closePagePreview();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activeOverrideFinding, savingOverride, pagePreview, loadingPagePreview, closePagePreview]);
 
   const load = useCallback(async () => {
     if (!isAuthenticated) return;
@@ -216,16 +313,21 @@ export default function AuditDetailClient() {
     }
     setLoading(true);
     try {
-      const [j, f] = await Promise.all([
+      const [j, f, hist] = await Promise.all([
         auditsApi.get(jobId),
         auditsApi.findings(jobId),
+        auditsApi.overrideHistory(jobId).catch(() => [] as OverrideHistoryEntry[]),
       ]);
       setJob(j);
       setFindings(f);
+      setOverrideHistory(hist);
 
       const [doc, fw] = await Promise.all([
         documentsApi.get(j.document_id).catch(() => null),
-        frameworksApi.listAll().then(list => list.find(x => x.id === j.framework_id) ?? null),
+        frameworksApi
+          .listAll()
+          .then((list) => list.find((x) => x.id === j.framework_id) ?? null)
+          .catch(() => null),
       ]);
       setDocument(doc);
       setFramework(fw ?? null);
@@ -237,6 +339,24 @@ export default function AuditDetailClient() {
   }, [jobId, isValidJobId, isAuthenticated, toastError]);
 
   useEffect(() => { load(); }, [load]);
+
+  const handleInspectPage = async (pageNumber: number, clauseText: string | null) => {
+    if (!job) return;
+    const reqId = ++pagePreviewReqRef.current;
+    setLoadingPagePreview(true);
+    try {
+      const layout = await documentsApi.pageLayout(job.document_id, pageNumber);
+      if (pagePreviewReqRef.current !== reqId) return;
+      setPagePreview({ data: layout, highlightClause: clauseText });
+    } catch (e: any) {
+      if (pagePreviewReqRef.current !== reqId) return;
+      toastError("Page Preview Unavailable", e?.message || "Could not load document page layout.");
+    } finally {
+      if (pagePreviewReqRef.current === reqId) {
+        setLoadingPagePreview(false);
+      }
+    }
+  };
 
   const handleDownloadPDF = async () => {
     setDownloadingPDF(true);
@@ -275,6 +395,7 @@ export default function AuditDetailClient() {
     }
   };
 
+  const canOverride = Boolean(user && user.role !== "VIEWER" && job?.status === "COMPLETED");
   const filtered = findings.filter(f => filter === "ALL" || f.verdict === filter);
 
   const counts = {
@@ -284,7 +405,7 @@ export default function AuditDetailClient() {
     NOT_APPLICABLE: findings.filter(f => f.verdict === "NOT_APPLICABLE").length,
   };
 
-  if (authLoading) {
+  if (authLoading || !isAuthenticated) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center">
         <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
@@ -331,9 +452,9 @@ export default function AuditDetailClient() {
           <div className="text-center py-16 rounded-xl border border-slate-900 bg-slate-900/20 space-y-3">
             <AlertTriangle className="h-10 w-10 text-amber-400 mx-auto" />
             <p className="text-sm font-semibold text-slate-200">Invalid or missing audit job ID</p>
-            <a href="/" className="inline-block text-xs font-semibold text-indigo-400 hover:text-indigo-300">
+            <Link href="/" className="inline-block text-xs font-semibold text-indigo-400 hover:text-indigo-300">
               Return to Dashboard
-            </a>
+            </Link>
           </div>
         ) : job ? (
           <div className="rounded-xl border border-slate-900 bg-slate-900/20 p-6">
@@ -388,6 +509,7 @@ export default function AuditDetailClient() {
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mr-2">Filter:</p>
           {(["ALL", "NON_COMPLIANT", "WARNING", "COMPLIANT", "NOT_APPLICABLE"] as const).map((f) => (
             <button
+              type="button"
               key={f}
               onClick={() => setFilter(f)}
               className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-all ${
@@ -416,14 +538,43 @@ export default function AuditDetailClient() {
             </div>
           ) : (
             filtered.map((f) => (
-              <FindingCard key={f.id} finding={f} onOverride={(item) => {
-                setActiveOverrideFinding(item);
-                setOverrideVerdict(item.verdict);
-                setOverrideExplanation("");
-              }} />
+              <FindingCard
+                key={f.id}
+                finding={f}
+                canOverride={Boolean(canOverride)}
+                onInspectPage={handleInspectPage}
+                onOverride={(item) => {
+                  setActiveOverrideFinding(item);
+                  setOverrideVerdict(item.verdict);
+                  setOverrideExplanation(item.overridden_explanation ?? "");
+                }}
+              />
             ))
           )}
         </section>
+
+        {overrideHistory.length > 0 && (
+          <section className="rounded-xl border border-slate-900 bg-slate-900/20 p-5 space-y-3">
+            <h2 className="text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center gap-2">
+              <History className="h-3.5 w-3.5 text-orange-400" /> Override Audit Trail ({overrideHistory.length})
+            </h2>
+            <div className="space-y-2">
+              {overrideHistory.map((entry) => (
+                <div key={entry.id} className="rounded-lg border border-slate-900 bg-slate-950/40 px-4 py-3 text-xs space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-slate-300">{entry.actor_email}</span>
+                    <span className="text-slate-500">{parseUtcDate(entry.created_at).toLocaleString()}</span>
+                  </div>
+                  <p className="text-slate-400">
+                    Finding #{entry.finding_id}: <b>{entry.previous_status}</b> &rarr;{" "}
+                    <b className="text-orange-300">{entry.new_status}</b>
+                  </p>
+                  <p className="text-slate-400 italic">&ldquo;{entry.new_explanation}&rdquo;</p>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         {document && (
           <div className="rounded-xl border border-slate-900 bg-slate-900/20 p-5 flex items-center gap-4">
@@ -449,15 +600,31 @@ export default function AuditDetailClient() {
 
       {/* Override Modal */}
       {activeOverrideFinding && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 p-6 shadow-2xl space-y-4">
-            <h3 className="text-base font-bold text-white flex items-center gap-2">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="override-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm animate-in fade-in duration-200"
+          onClick={() => {
+            if (!savingOverride) {
+              setActiveOverrideFinding(null);
+              setOverrideExplanation("");
+            }
+          }}
+        >
+          <div
+            ref={overrideDialogRef}
+            tabIndex={-1}
+            className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 p-6 shadow-2xl space-y-4 focus:outline-none"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="override-modal-title" className="text-base font-bold text-white flex items-center gap-2">
               <Shield className="h-5 w-5 text-orange-400" /> Human Override Justification
             </h3>
             <p className="text-xs text-slate-400 leading-snug">
               Modify the compliance verdict for rule <span className="font-mono text-orange-300 font-bold">{activeOverrideFinding.rule_id}</span>.
             </p>
-            
+
             <div className="space-y-3">
               <div>
                 <label htmlFor="override-verdict-select" className="block text-xs font-semibold text-slate-400 mb-1.5">New Verdict</label>
@@ -489,6 +656,8 @@ export default function AuditDetailClient() {
 
             <div className="flex justify-end gap-3 pt-2">
               <button
+                type="button"
+                disabled={savingOverride}
                 onClick={() => {
                   setActiveOverrideFinding(null);
                   setOverrideExplanation("");
@@ -498,6 +667,7 @@ export default function AuditDetailClient() {
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleSaveOverride}
                 disabled={savingOverride}
                 className="flex items-center gap-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:bg-slate-800 text-white px-4 py-2 text-xs font-bold transition-all shadow-md"
@@ -505,6 +675,57 @@ export default function AuditDetailClient() {
                 {savingOverride && <Loader2 className="h-3 w-3 animate-spin" />}
                 Save Override
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Interactive Clause Grounding Page Modal */}
+      {(loadingPagePreview || pagePreview) && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="page-preview-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          onClick={closePagePreview}
+        >
+          <div
+            ref={pagePreviewDialogRef}
+            tabIndex={-1}
+            className="w-full max-w-2xl max-h-[82vh] flex flex-col rounded-2xl border border-slate-800 bg-slate-950 shadow-2xl overflow-hidden focus:outline-none"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
+              <div>
+                <h3 id="page-preview-title" className="text-sm font-bold text-white flex items-center gap-2">
+                  <Eye className="h-4 w-4 text-indigo-400" />
+                  {pagePreview ? `${pagePreview.data.document_name} — Page ${pagePreview.data.page.page_number}` : "Loading page layout..."}
+                </h3>
+                {pagePreview && (
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Showing page {pagePreview.data.page.page_number} of {pagePreview.data.total_pages} with cited clause highlighted
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                aria-label="Close clause viewer"
+                onClick={closePagePreview}
+                className="rounded-lg border border-slate-800 p-1.5 text-slate-400 hover:text-white transition-colors"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+              {loadingPagePreview ? (
+                <div className="flex justify-center py-12">
+                  <Loader2 className="h-6 w-6 animate-spin text-indigo-400" />
+                </div>
+              ) : pagePreview ? (
+                <pre className="whitespace-pre-wrap font-sans text-xs text-slate-300 leading-relaxed bg-slate-900/40 border border-slate-800 rounded-xl p-4">
+                  {renderHighlightedText(pagePreview.data.page.text, pagePreview.highlightClause)}
+                </pre>
+              ) : null}
             </div>
           </div>
         </div>

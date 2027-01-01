@@ -1,5 +1,4 @@
 import io
-from datetime import datetime
 from typing import List, Dict, Any
 from xml.sax.saxutils import escape as xml_escape
 
@@ -10,6 +9,7 @@ from reportlab.platypus import (
 )
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.pdfgen import canvas
+from app.time_utils import utc_now
 
 # Colors
 PRIMARY_COLOR = colors.HexColor("#312e81")  # Deep Indigo
@@ -182,13 +182,15 @@ def generate_compliance_pdf(
 
     # 1. Header Banner
     story.append(Paragraph("AegisPact.AI Compliance Report", title_style))
-    story.append(Paragraph(f"Generated on {datetime.now().strftime('%B %d, %Y at %I:%M %p')}", subtitle_style))
+    story.append(Paragraph(f"Generated on {utc_now().strftime('%B %d, %Y at %H:%M UTC')}", subtitle_style))
     story.append(Spacer(1, 10))
 
     # 2. Metadata Table
+    score_display = f"{job.score:.1f}%" if job.score is not None else "N/A"
+    score_color = colors.HexColor("#056346") if (job.score or 0.0) >= 80 else colors.HexColor("#b91c1c")
     meta_data = [
         [Paragraph("Document Name:", meta_label_style), Paragraph(_safe_text(doc_name), meta_val_style),
-         Paragraph("Compliance Score:", meta_label_style), Paragraph(f"{job.score:.1f}%", ParagraphStyle("ScoreVal", parent=meta_label_style, fontSize=12, textColor=colors.HexColor("#056346") if job.score >= 80 else colors.HexColor("#b91c1c")))],
+         Paragraph("Compliance Score:", meta_label_style), Paragraph(score_display, ParagraphStyle("ScoreVal", parent=meta_label_style, fontSize=12, textColor=score_color))],
         [Paragraph("Framework:", meta_label_style), Paragraph(_safe_text(framework_name), meta_val_style),
          Paragraph("Auditor Profile:", meta_label_style), Paragraph(_safe_text(auditor_name), meta_val_style)],
         [Paragraph("Job Identifier:", meta_label_style), Paragraph(f"#{job.id}", meta_val_style),
@@ -399,14 +401,16 @@ def generate_comparison_pdf(
 
     # 1. Header Banner
     story.append(Paragraph("AegisPact.AI Comparative Audit Report", title_style))
-    story.append(Paragraph(f"Generated on {datetime.now().strftime('%B %d, %Y at %I:%M %p')}", subtitle_style))
+    story.append(Paragraph(f"Generated on {utc_now().strftime('%B %d, %Y at %H:%M UTC')}", subtitle_style))
     story.append(Spacer(1, 10))
 
     # 2. Side-by-Side Metadata Table
+    score_a_text = f"{job_a.score:.1f}%" if job_a.score is not None else "N/A"
+    score_b_text = f"{job_b.score:.1f}%" if job_b.score is not None else "N/A"
     meta_data = [
         [Paragraph("Comparison Metric", meta_label_style), Paragraph("Audit Job A (Original)", meta_label_style), Paragraph("Audit Job B (Comparison)", meta_label_style)],
         [Paragraph("Document Name:", meta_label_style), Paragraph(_safe_text(doc_a_name), meta_val_style), Paragraph(_safe_text(doc_b_name), meta_val_style)],
-        [Paragraph("Compliance Score:", meta_label_style), Paragraph(f"{job_a.score:.1f}%", meta_val_style), Paragraph(f"{job_b.score:.1f}%", meta_val_style)],
+        [Paragraph("Compliance Score:", meta_label_style), Paragraph(score_a_text, meta_val_style), Paragraph(score_b_text, meta_val_style)],
         [Paragraph("Framework Config:", meta_label_style), Paragraph(_safe_text(framework_name), meta_val_style), Paragraph(_safe_text(framework_name), meta_val_style)],
         [Paragraph("Auditor Profile:", meta_label_style), Paragraph(_safe_text(auditor_name), meta_val_style), Paragraph(_safe_text(auditor_name), meta_val_style)]
     ]

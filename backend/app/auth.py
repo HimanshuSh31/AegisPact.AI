@@ -1,11 +1,13 @@
 import base64
+from collections import OrderedDict
 from datetime import timedelta
 import hashlib
 import hmac
+import json
 import secrets
 import time
 import uuid
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 from jose import JWTError, jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
@@ -13,21 +15,23 @@ from sqlmodel import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.database import get_db
-from app.models import User, TokenData
-from app.redis_pool import get_redis_client
+from app.database import async_session_maker
+from app.models import User, TokenData, UserRole
+from app.redis_pool import get_redis_client, redis_recently_offline, mark_redis_offline, mark_redis_online
 from app.time_utils import utc_now
 
-# PBKDF2-SHA256 parameters matching Passlib's $pbkdf2-sha256$ modular crypt format
-_PBKDF2_ROUNDS = 29000
+# OWASP 2023+ PBKDF2-SHA256 iterations (legacy 29000 hashes remain verifiable and rehash on login)
+_PBKDF2_ROUNDS = 600_000
 _PBKDF2_SALT_BYTES = 16
 _PBKDF2_PREFIX = "$pbkdf2-sha256$"
 
 # OAuth2 scheme
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/v1/auth/token")
 
-# In-memory token revocation cache (jti -> exp epoch timestamp), backed by Redis when available
-_REVOKED_TOKENS: Dict[str, float] = {}
+# Bounded LRU token revocation & ephemeral stream-ticket stores (Redis-backed when online)
+_MAX_REVOKED_TOKENS = 10_000
+_REVOKED_TOKENS: "OrderedDict[str, float]" = OrderedDict()
+_STREAM_TICKETS: "OrderedDict[str, tuple[float, dict[str, Any]]]" = OrderedDict()
 
 
 def _ab64_encode(data: bytes) -> str:
@@ -44,6 +48,8 @@ def _prune_revoked_tokens() -> None:
     expired = [jti for jti, exp in _REVOKED_TOKENS.items() if exp <= now]
     for jti in expired:
         _REVOKED_TOKENS.pop(jti, None)
+    while len(_REVOKED_TOKENS) > _MAX_REVOKED_TOKENS:
+        _REVOKED_TOKENS.popitem(last=False)
 
 
 async def revoke_token(jti: Optional[str], exp: Optional[int] = None) -> None:
@@ -53,11 +59,14 @@ async def revoke_token(jti: Optional[str], exp: Optional[int] = None) -> None:
     ttl = max(int((exp or (now + 7 * 24 * 3600)) - now), 1)
     _prune_revoked_tokens()
     _REVOKED_TOKENS[jti] = float(exp or (now + ttl))
-    try:
-        r = get_redis_client()
-        await r.setex(f"revoked_jti:{jti}", ttl, "1")
-    except Exception:
-        pass
+    _REVOKED_TOKENS.move_to_end(jti)
+    if not redis_recently_offline():
+        try:
+            r = get_redis_client()
+            await r.setex(f"revoked_jti:{jti}", ttl, "1")
+            mark_redis_online()
+        except Exception:
+            mark_redis_offline()
 
 
 async def is_token_revoked(jti: Optional[str]) -> bool:
@@ -65,15 +74,77 @@ async def is_token_revoked(jti: Optional[str]) -> bool:
         return False
     _prune_revoked_tokens()
     if jti in _REVOKED_TOKENS:
+        _REVOKED_TOKENS.move_to_end(jti)
+        return True
+    if not redis_recently_offline():
+        try:
+            r = get_redis_client()
+            val = await r.get(f"revoked_jti:{jti}")
+            mark_redis_online()
+            if val:
+                return True
+        except Exception:
+            mark_redis_offline()
+    return False
+
+
+async def issue_stream_ticket(user: User, job_id: int, ttl_seconds: int = 30) -> str:
+    ticket = secrets.token_urlsafe(32)
+    payload = {"user_id": user.id, "tv": user.token_version, "job_id": job_id}
+    now = time.time()
+    if not redis_recently_offline():
+        try:
+            r = get_redis_client()
+            await r.setex(f"stream_ticket:{ticket}", ttl_seconds, json.dumps(payload))
+            mark_redis_online()
+        except Exception:
+            mark_redis_offline()
+    expired = [k for k, (exp_ts, _) in _STREAM_TICKETS.items() if exp_ts <= now]
+    for k in expired:
+        _STREAM_TICKETS.pop(k, None)
+    _STREAM_TICKETS[ticket] = (now + ttl_seconds, payload)
+    while len(_STREAM_TICKETS) > 5000:
+        _STREAM_TICKETS.popitem(last=False)
+    return ticket
+
+
+async def consume_stream_ticket(ticket: str, job_id: int) -> Optional[dict[str, Any]]:
+    if not ticket:
+        return None
+    data: Optional[dict[str, Any]] = None
+    if not redis_recently_offline():
+        try:
+            r = get_redis_client()
+            key = f"stream_ticket:{ticket}"
+            raw = await r.get(key)
+            mark_redis_online()
+            if raw:
+                await r.delete(key)
+                _STREAM_TICKETS.pop(ticket, None)
+                data = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+        except Exception:
+            mark_redis_offline()
+    if data is None:
+        entry = _STREAM_TICKETS.pop(ticket, None)
+        if entry is not None:
+            exp_ts, payload = entry
+            if exp_ts > time.time():
+                data = payload
+    if not data or data.get("job_id") != job_id:
+        return None
+    return data
+
+
+def needs_password_rehash(hashed_password: str) -> bool:
+    if not hashed_password or not hashed_password.startswith(_PBKDF2_PREFIX):
         return True
     try:
-        r = get_redis_client()
-        val = await r.get(f"revoked_jti:{jti}")
-        if val:
+        parts = hashed_password.split("$")
+        if len(parts) != 5:
             return True
+        return int(parts[2]) < _PBKDF2_ROUNDS
     except Exception:
-        pass
-    return False
+        return True
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -144,7 +215,6 @@ def create_refresh_token(data: dict, expires_delta: Optional[timedelta] = None) 
 
 async def get_current_user(
     token: str = Depends(oauth2_scheme),
-    db: AsyncSession = Depends(get_db)
 ) -> User:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -158,7 +228,7 @@ async def get_current_user(
         token_type: str = payload.get("type")
         jti: Optional[str] = payload.get("jti")
         token_ver = payload.get("tv")
-        if email is None or user_id is None or token_type != "access":
+        if email is None or user_id is None or token_type != "access" or token_ver is None:
             raise credentials_exception
         if await is_token_revoked(jti):
             raise credentials_exception
@@ -166,19 +236,35 @@ async def get_current_user(
     except JWTError:
         raise credentials_exception
 
-    result = await db.execute(select(User).where(User.id == token_data.user_id))
-    user = result.scalar_one_or_none()
-    if user is None or not user.is_active:
-        raise credentials_exception
-    if token_ver is not None and token_ver != user.token_version:
-        raise credentials_exception
-    return user
+    # Use a short-lived auth session so streaming/LLM/search routes don't pin DB pool connections.
+    async with async_session_maker() as auth_db:
+        try:
+            result = await auth_db.execute(select(User).where(User.id == token_data.user_id))
+            user = result.scalar_one_or_none()
+            if user is None or not user.is_active:
+                raise credentials_exception
+            if token_ver != user.token_version:
+                raise credentials_exception
+            auth_db.expunge(user)
+            return user
+        finally:
+            await auth_db.rollback()
 
 
 async def require_admin(current_user: User = Depends(get_current_user)) -> User:
-    if not current_user.is_admin:
+    if not current_user.is_admin and getattr(current_user, "role", None) != UserRole.ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Administrator privileges required for this action.",
+        )
+    return current_user
+
+
+async def require_auditor(current_user: User = Depends(get_current_user)) -> User:
+    role = getattr(current_user, "role", UserRole.AUDITOR)
+    if not current_user.is_admin and role == UserRole.VIEWER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Auditor or administrator privileges required to modify compliance findings.",
         )
     return current_user
